@@ -140,7 +140,7 @@ export class PlatformAdminAuthService {
     try {
       const payload = await this.jwtService.verifyAsync<AdminJwtPayload>(
         currentRefreshToken,
-        { secret: this.appEnv.JWT_ADMIN_REFRESH_SECRET },
+        { secret: this.appEnv.JWT_ADMIN_REFRESH_SECRET, algorithms: ['HS256'] },
       );
 
       const sessionWithAdmin = await this.adminSessionService.getSessionWithAdmin(
@@ -152,6 +152,10 @@ export class PlatformAdminAuthService {
       }
 
       const { session, admin } = sessionWithAdmin;
+
+      if (payload.role !== 'admin' || payload.sub !== admin.id || session.adminId !== admin.id) {
+        throw new UnauthorizedException('Invalid session');
+      }
 
       if (!this.adminSessionService.isSessionActive(session)) {
         throw new UnauthorizedException('Session revoked or expired');

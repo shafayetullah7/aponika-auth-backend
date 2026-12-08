@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Request, Response } from 'express';
+import { PlatformAdminStatusEnum } from '@/_db/drizzle/enum/platform-admin-status.enum';
 import { AppEnvService } from '@/libs/config/app-env.service';
 import { CookieService } from '@/libs/cookie/cookie.service';
 import { AuthenticatedPlatformAdmin } from '@/libs/types/authenticated-platform-admin.type';
@@ -44,7 +45,13 @@ export class PlatformAdminAuthGuard implements CanActivate {
       payload.sessionId,
     );
 
-    if (!sessionWithAdmin) {
+    if (
+      !sessionWithAdmin ||
+      payload.role !== 'admin' ||
+      payload.sub !== sessionWithAdmin.admin.id ||
+      sessionWithAdmin.session.adminId !== sessionWithAdmin.admin.id ||
+      sessionWithAdmin.admin.status === PlatformAdminStatusEnum.SUSPENDED
+    ) {
       throw new UnauthorizedException('Invalid session');
     }
 
@@ -83,6 +90,7 @@ export class PlatformAdminAuthGuard implements CanActivate {
       try {
         return await this.jwtService.verifyAsync<AdminJwtPayload>(accessToken, {
           secret: this.appEnv.JWT_ADMIN_ACCESS_SECRET,
+          algorithms: ['HS256'],
         });
       } catch {
         // fall through to refresh
@@ -103,7 +111,7 @@ export class PlatformAdminAuthGuard implements CanActivate {
 
     return this.jwtService.verifyAsync<AdminJwtPayload>(
       refreshResult.tokens.accessToken,
-      { secret: this.appEnv.JWT_ADMIN_ACCESS_SECRET },
+      { secret: this.appEnv.JWT_ADMIN_ACCESS_SECRET, algorithms: ['HS256'] },
     );
   }
 }

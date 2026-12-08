@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Request, Response } from 'express';
+import { UserStatusEnum } from '@/_db/drizzle/enum';
 import { AppEnvService } from '@/libs/config/app-env.service';
 import { CookieService } from '@/libs/cookie/cookie.service';
 import { AuthenticatedUser } from '@/libs/types/authenticated-user.type';
@@ -44,7 +45,14 @@ export class UserAuthGuard implements CanActivate {
       payload.sessionId,
     );
 
-    if (!sessionWithUser) {
+    if (
+      !sessionWithUser ||
+      payload.role !== 'user' ||
+      payload.sub !== sessionWithUser.user.id ||
+      sessionWithUser.session.userId !== sessionWithUser.user.id ||
+      sessionWithUser.user.status === UserStatusEnum.SUSPENDED ||
+      !sessionWithUser.credential.emailVerified
+    ) {
       throw new UnauthorizedException('Invalid session');
     }
 
@@ -85,6 +93,7 @@ export class UserAuthGuard implements CanActivate {
       try {
         return await this.jwtService.verifyAsync<UserJwtPayload>(accessToken, {
           secret: this.appEnv.JWT_USER_ACCESS_SECRET,
+          algorithms: ['HS256'],
         });
       } catch {
         // fall through to refresh
@@ -109,7 +118,7 @@ export class UserAuthGuard implements CanActivate {
 
     return this.jwtService.verifyAsync<UserJwtPayload>(
       refreshResult.tokens.accessToken,
-      { secret: this.appEnv.JWT_USER_ACCESS_SECRET },
+      { secret: this.appEnv.JWT_USER_ACCESS_SECRET, algorithms: ['HS256'] },
     );
   }
 }

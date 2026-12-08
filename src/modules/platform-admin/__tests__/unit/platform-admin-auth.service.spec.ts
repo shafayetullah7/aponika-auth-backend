@@ -174,4 +174,19 @@ describe('PlatformAdminAuthService', () => {
       errorCode: ErrorCode.INVALID_CREDENTIALS,
     });
   });
+  it.each([
+    { sub: 'other-admin', role: 'admin', owner: 'admin-1' },
+    { sub: 'admin-1', role: 'user', owner: 'admin-1' },
+    { sub: 'admin-1', role: 'admin', owner: 'other-admin' },
+  ])('rejects refresh when the session identity differs: %j', async ({ sub, role, owner }) => {
+    jwtService.verifyAsync.mockResolvedValue({ sub, role, sessionId: 'session-1' });
+    adminSessionService.getSessionWithAdmin.mockResolvedValue({
+      admin,
+      session: { id: 'session-1', adminId: owner, refreshTokenHash: 'hashed:refresh' },
+    });
+    adminSessionService.isSessionActive.mockReturnValue(true);
+
+    await expect(service.refreshTokens('refresh')).rejects.toThrow('Invalid session');
+    expect(jwtService.signAsync).not.toHaveBeenCalled();
+  });
 });

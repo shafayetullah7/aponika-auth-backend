@@ -36,6 +36,9 @@ export class OidcUserSessionBridge {
 
       if (
         !sessionWithUser ||
+        payload.role !== 'user' ||
+        payload.sub !== sessionWithUser.user.id ||
+        sessionWithUser.session.userId !== sessionWithUser.user.id ||
         !this.userSessionService.isSessionActive(sessionWithUser.session)
       ) {
         return null;
@@ -68,6 +71,7 @@ export class OidcUserSessionBridge {
       try {
         return await this.jwtService.verifyAsync<UserJwtPayload>(accessToken, {
           secret: this.appEnv.JWT_USER_ACCESS_SECRET,
+          algorithms: ['HS256'],
         });
       } catch {
         // fall through to refresh
@@ -92,7 +96,7 @@ export class OidcUserSessionBridge {
 
     return this.jwtService.verifyAsync<UserJwtPayload>(
       refreshResult.tokens.accessToken,
-      { secret: this.appEnv.JWT_USER_ACCESS_SECRET },
+      { secret: this.appEnv.JWT_USER_ACCESS_SECRET, algorithms: ['HS256'] },
     );
   }
 }

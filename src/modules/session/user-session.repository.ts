@@ -127,6 +127,7 @@ export class UserSessionRepository {
         and(
           eq(userSessionsTable.userId, userId),
           isNull(userSessionsTable.revokedAt),
+          gt(userSessionsTable.expiresAt, new Date()),
         ),
       );
   }
@@ -192,6 +193,7 @@ export class UserSessionRepository {
         and(
           eq(userSessionsTable.userId, userId),
           isNull(userSessionsTable.revokedAt),
+          gt(userSessionsTable.expiresAt, new Date()),
         ),
       )
       .returning({ id: userSessionsTable.id });

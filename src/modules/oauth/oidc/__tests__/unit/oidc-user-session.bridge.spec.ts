@@ -36,7 +36,7 @@ describe('OidcUserSessionBridge', () => {
     userSessionService.getSessionWithUser.mockResolvedValue({
       user: { id: 'user-1', status: UserStatusEnum.ACTIVE },
       credential: { emailVerified: false },
-      session: { id: 'session-1' },
+      session: { id: 'session-1', userId: 'user-1' },
     });
     userSessionService.isSessionActive.mockReturnValue(true);
 
@@ -52,7 +52,7 @@ describe('OidcUserSessionBridge', () => {
     const sessionWithUser = {
       user: { id: 'user-1', status: UserStatusEnum.ACTIVE },
       credential: { emailVerified: true },
-      session: { id: 'session-1' },
+      session: { id: 'session-1', userId: 'user-1' },
     };
     userSessionService.getSessionWithUser.mockResolvedValue(sessionWithUser);
     userSessionService.isSessionActive.mockReturnValue(true);
@@ -63,5 +63,24 @@ describe('OidcUserSessionBridge', () => {
     );
 
     expect(result).toBe(sessionWithUser);
+  });
+  it.each([
+    { sub: 'other-user', role: 'user', owner: 'user-1', active: true },
+    { sub: 'user-1', role: 'admin', owner: 'user-1', active: true },
+    { sub: 'user-1', role: 'user', owner: 'other-user', active: true },
+    { sub: 'user-1', role: 'user', owner: 'user-1', active: false },
+  ])('rejects an inconsistent or inactive session: %j', async ({ sub, role, owner, active }) => {
+    jwtService.verifyAsync.mockResolvedValue({ sub, role, sessionId: 'session-1' });
+    userSessionService.getSessionWithUser.mockResolvedValue({
+      user: { id: 'user-1', status: UserStatusEnum.ACTIVE },
+      credential: { emailVerified: true },
+      session: { id: 'session-1', userId: owner },
+    });
+    userSessionService.isSessionActive.mockReturnValue(active);
+
+    await expect(bridge.resolveAuthenticatedUser(
+      { cookies: { userAccessToken: 'access' } } as never,
+      {} as never,
+    )).resolves.toBeNull();
   });
 });

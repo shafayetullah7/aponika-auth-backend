@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull } from 'drizzle-orm';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import { platformAdminsTable } from '@/_db/drizzle/schema/platform-admin/platform-admin.schema';
 import {
@@ -80,6 +80,7 @@ export class AdminSessionRepository {
         and(
           eq(adminSessionsTable.adminId, adminId),
           isNull(adminSessionsTable.revokedAt),
+          gt(adminSessionsTable.expiresAt, new Date()),
         ),
       );
   }
