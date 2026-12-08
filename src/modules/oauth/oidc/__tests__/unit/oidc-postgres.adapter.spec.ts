@@ -72,12 +72,19 @@ describe('OidcPostgresAdapter', () => {
         row.payload = { ...row.payload, consumed: consumedAt };
         return true;
       }),
+      findGrantKeys: jest.fn(async (grantId: string, models: readonly string[]) =>
+        [...rows.entries()].filter(([key, row]) =>
+          models.includes(key.split(':')[0]) &&
+          row.payload && typeof row.payload === 'object' &&
+          (row.payload as Record<string, unknown>).grantId === grantId,
+        ).map(([key]) => key),
+      ),
     } satisfies Pick<
       OidcProviderStorageRepository,
-      'get' | 'set' | 'delete' | 'consume'
+      'get' | 'set' | 'delete' | 'consume' | 'findGrantKeys'
     >;
 
-    return { repository, rows };
+    return { repository: { ...repository, withMutation: async (operation: (store: typeof repository) => Promise<unknown>) => operation(repository) }, rows };
   }
 
   it('stores and retrieves interaction payloads with TTL', async () => {
@@ -113,6 +120,11 @@ describe('OidcPostgresAdapter', () => {
     );
     await expect(adapter.consume('missing')).rejects.toThrow('missing');
     expect(await adapter.find('token-1')).toEqual(consumed);
+  });
+
+  it('round-trips nonexpiring grant membership through JSON', () => {
+    const value = new Map([['RefreshToken:nonexpiring', Infinity]]);
+    expect(deserializeOidcStorageValue(JSON.parse(JSON.stringify(serializeOidcStorageValue(value))))).toEqual(value);
   });
 
   it('indexes session uid lookups', async () => {

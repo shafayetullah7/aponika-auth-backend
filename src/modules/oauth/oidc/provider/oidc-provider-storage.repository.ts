@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
+import type { DrizzleTx } from '@/_db/drizzle/types';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import { oidcProviderStorageTable } from '@/_db/drizzle/schema/oauth';
 import {
@@ -12,12 +13,49 @@ type StorageEntry = {
   expiresAt: Date | null;
 };
 
+export type OidcStorageMutation = Pick<
+  OidcProviderStorageRepository,
+  'get' | 'set' | 'delete' | 'consume' | 'findGrantKeys'
+>;
+
 @Injectable()
 export class OidcProviderStorageRepository {
   constructor(private readonly drizzleService: DrizzleService) {}
 
-  async get(storageKey: string): Promise<unknown | undefined> {
-    const entry = await this.getEntry(storageKey);
+  // A shared transaction-scoped lock coordinates all adapter mutations,
+  // including membership moves and secondary indexes across model types.
+  async withMutation<T>(
+    operation: (store: OidcStorageMutation) => Promise<T>,
+  ): Promise<T> {
+    return this.drizzleService.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(729640183119202602::bigint)`);
+      return operation({
+        get: (key) => this.get(key, tx),
+        set: (key, value, ttl) => this.set(key, value, ttl, tx),
+        delete: (key) => this.delete(key, tx),
+        consume: (key, time) => this.consume(key, time, tx),
+        findGrantKeys: (id, models) => this.findGrantKeys(id, models, tx),
+      });
+    });
+  }
+
+  async findGrantKeys(
+    grantId: string,
+    models: readonly string[],
+    tx?: DrizzleTx,
+  ): Promise<string[]> {
+    const rows = await this.drizzleService.getExecutor(tx)
+      .select({ storageKey: oidcProviderStorageTable.storageKey })
+      .from(oidcProviderStorageTable)
+      .where(and(
+        sql`${oidcProviderStorageTable.payload}->>'grantId' = ${grantId}`,
+        sql`split_part(${oidcProviderStorageTable.storageKey}, ':', 1) IN (${sql.join(models.map((model) => sql`${model}`), sql`, `)})`,
+      ));
+    return rows.map((row) => row.storageKey);
+  }
+
+  async get(storageKey: string, tx?: DrizzleTx): Promise<unknown | undefined> {
+    const entry = await this.getEntry(storageKey, tx);
     return entry?.value;
   }
 
@@ -25,13 +63,14 @@ export class OidcProviderStorageRepository {
     storageKey: string,
     value: unknown,
     maxAgeMs?: number,
+    tx?: DrizzleTx,
   ): Promise<void> {
     const expiresAt =
       typeof maxAgeMs === 'number' && Number.isFinite(maxAgeMs)
         ? new Date(Date.now() + maxAgeMs)
         : null;
 
-    await this.drizzleService.client
+    await this.drizzleService.getExecutor(tx)
       .insert(oidcProviderStorageTable)
       .values({
         storageKey,
@@ -47,16 +86,16 @@ export class OidcProviderStorageRepository {
       });
   }
 
-  async delete(storageKey: string): Promise<void> {
-    await this.drizzleService.client
+  async delete(storageKey: string, tx?: DrizzleTx): Promise<void> {
+    await this.drizzleService.getExecutor(tx)
       .delete(oidcProviderStorageTable)
       .where(eq(oidcProviderStorageTable.storageKey, storageKey));
   }
 
   // PostgreSQL rechecks the WHERE predicate after a competing row update.
   // The winning consumer preserves the original TTL and all other claims.
-  async consume(storageKey: string, consumedAt: number): Promise<boolean> {
-    const [row] = await this.drizzleService.client
+  async consume(storageKey: string, consumedAt: number, tx?: DrizzleTx): Promise<boolean> {
+    const [row] = await this.drizzleService.getExecutor(tx)
       .update(oidcProviderStorageTable)
       .set({
         payload: sql`jsonb_set(${oidcProviderStorageTable.payload}, '{consumed}', to_jsonb(${consumedAt}::bigint), true)`,
@@ -76,8 +115,9 @@ export class OidcProviderStorageRepository {
 
   private async getEntry(
     storageKey: string,
+    tx?: DrizzleTx,
   ): Promise<StorageEntry | undefined> {
-    const [row] = await this.drizzleService.client
+    const [row] = await this.drizzleService.getExecutor(tx)
       .select()
       .from(oidcProviderStorageTable)
       .where(eq(oidcProviderStorageTable.storageKey, storageKey))
@@ -91,7 +131,7 @@ export class OidcProviderStorageRepository {
       row.expiresAt && row.expiresAt.getTime() <= Date.now()
     ) {
       // Do not delete a newer replacement written after the initial read.
-      await this.drizzleService.client
+      await this.drizzleService.getExecutor(tx)
         .delete(oidcProviderStorageTable)
         .where(
           and(

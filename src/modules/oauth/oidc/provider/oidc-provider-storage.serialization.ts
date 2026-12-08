@@ -1,6 +1,6 @@
 type SerializedMap = {
   __oidcMap: true;
-  entries: [string, number][];
+  entries: [string, number | null][];
 };
 
 function isSerializedMap(value: unknown): value is SerializedMap {
@@ -17,7 +17,7 @@ export function serializeOidcStorageValue(value: unknown): unknown {
     return {
       __oidcMap: true,
       entries: [...value.entries()].map(
-        ([key, expiresAt]) => [key, expiresAt] as [string, number],
+        ([key, expiresAt]) => [key, Number.isFinite(expiresAt) ? expiresAt : null] as [string, number | null],
       ),
     } satisfies SerializedMap;
   }
@@ -27,7 +27,7 @@ export function serializeOidcStorageValue(value: unknown): unknown {
 
 export function deserializeOidcStorageValue(value: unknown): unknown {
   if (isSerializedMap(value)) {
-    return new Map(value.entries);
+    return new Map(value.entries.map(([key, expiresAt]) => [key, expiresAt ?? Infinity]));
   }
 
   return value;

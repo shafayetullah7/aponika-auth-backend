@@ -1,4 +1,4 @@
-import type { OidcProviderStorageRepository } from './oidc-provider-storage.repository';
+import type { OidcProviderStorageRepository, OidcStorageMutation } from './oidc-provider-storage.repository';
 
 const grantable = new Set([
   'AccessToken',
@@ -11,6 +11,10 @@ const grantable = new Set([
 
 function grantKeyFor(id: string): string {
   return `grant:${id}`;
+}
+
+function revokedGrantKeyFor(id: string): string {
+  return `revokedGrant:${id}`;
 }
 
 function sessionUidKeyFor(id: string): string {
@@ -33,7 +37,7 @@ function storageOptions(
 }
 
 function getGrantMembers(
-  store: OidcProviderStorageRepository,
+  store: OidcStorageMutation,
   grantId: string,
 ): Promise<Map<string, number>> {
   return store.get(grantKeyFor(grantId)).then((stored) => {
@@ -51,7 +55,7 @@ function getGrantMembers(
 }
 
 async function setGrantMembers(
-  store: OidcProviderStorageRepository,
+  store: OidcStorageMutation,
   grantId: string,
   members: Map<string, number>,
 ): Promise<void> {
@@ -75,7 +79,7 @@ async function setGrantMembers(
 }
 
 async function removeSecondaryIndexes(
-  store: OidcProviderStorageRepository,
+  store: OidcStorageMutation,
   id: string,
   payload: Record<string, unknown>,
 ): Promise<void> {
@@ -95,7 +99,7 @@ async function removeSecondaryIndexes(
 }
 
 async function removeIndexes(
-  store: OidcProviderStorageRepository,
+  store: OidcStorageMutation,
   model: string,
   id: string,
   key: string,
@@ -126,23 +130,25 @@ export class OidcPostgresAdapter {
   }
 
   async destroy(id: string): Promise<void> {
-    const key = this.key(id);
-    const payload = await this.store.get(key);
-    await this.store.delete(key);
+    await this.store.withMutation(async (store) => {
+      const key = this.key(id);
+      const payload = await store.get(key);
+      await store.delete(key);
 
     if (payload && typeof payload === 'object') {
       await removeIndexes(
-        this.store,
+        store,
         this.model,
         id,
         key,
         payload as Record<string, unknown>,
       );
     }
+    });
   }
 
   async consume(id: string): Promise<void> {
-    if (!(await this.store.consume(this.key(id), epochTime()))) {
+    if (!(await this.store.withMutation((store) => store.consume(this.key(id), epochTime())))) {
       // Returning normally would allow oidc-provider to continue issuing tokens.
       // Do not include the storage key or token identifier in the error.
       throw new Error('OIDC model missing, expired or already consumed');
@@ -150,7 +156,14 @@ export class OidcPostgresAdapter {
   }
 
   async find(id: string): Promise<unknown> {
-    return this.store.get(this.key(id));
+    const payload = await this.store.get(this.key(id));
+    const grantId = this.model === 'Grant' ? id :
+      grantable.has(this.model) && payload && typeof payload === 'object'
+        ? (payload as Record<string, unknown>).grantId : undefined;
+    if (typeof grantId === 'string' && await this.store.get(revokedGrantKeyFor(grantId))) {
+      return undefined;
+    }
+    return payload;
   }
 
   async findByUid(uid: string): Promise<unknown> {
@@ -159,7 +172,8 @@ export class OidcPostgresAdapter {
       return undefined;
     }
 
-    return this.find(id);
+    const payload = await this.find(id);
+    return payload && typeof payload === 'object' && (payload as Record<string, unknown>).uid === uid ? payload : undefined;
   }
 
   async findByUserCode(userCode: string): Promise<unknown> {
@@ -168,7 +182,8 @@ export class OidcPostgresAdapter {
       return undefined;
     }
 
-    return this.find(id);
+    const payload = await this.find(id);
+    return payload && typeof payload === 'object' && (payload as Record<string, unknown>).userCode === userCode ? payload : undefined;
   }
 
   async upsert(
@@ -176,62 +191,80 @@ export class OidcPostgresAdapter {
     payload: Record<string, unknown>,
     expiresIn?: number,
   ): Promise<void> {
-    const key = this.key(id);
-    const maxAge = storageOptions(expiresIn, this.clockTolerance);
-    const previous = await this.store.get(key);
+    await this.store.withMutation(async (store) => {
+      const key = this.key(id);
+      const maxAge = storageOptions(expiresIn, this.clockTolerance);
+      const grantId = this.model === 'Grant' ? id : payload.grantId;
+      if ((this.model === 'Grant' || grantable.has(this.model)) &&
+          typeof grantId === 'string' &&
+          await store.get(revokedGrantKeyFor(grantId))) {
+        throw new Error('OIDC grant has been revoked');
+      }
+      const previous = await store.get(key);
+      // A stale model save must not undo an earlier atomic consumption.
+      if (previous && typeof previous === 'object' && Object.hasOwn(previous, 'consumed')) {
+        payload = { ...payload, consumed: (previous as Record<string, unknown>).consumed };
+      }
 
-    if (previous && typeof previous === 'object') {
-      await removeIndexes(
-        this.store,
-        this.model,
-        id,
-        key,
-        previous as Record<string, unknown>,
-      );
-    }
+      if (previous && typeof previous === 'object') {
+        await removeIndexes(
+          store,
+          this.model,
+          id,
+          key,
+          previous as Record<string, unknown>,
+        );
+      }
 
-    if (this.model === 'Session' && typeof payload.uid === 'string') {
-      await this.store.set(sessionUidKeyFor(payload.uid), id, maxAge);
-    }
+      if (this.model === 'Session' && typeof payload.uid === 'string') {
+        await store.set(sessionUidKeyFor(payload.uid), id, maxAge);
+      }
 
-    const { grantId, userCode } = payload;
-    if (grantable.has(this.model) && typeof grantId === 'string') {
-      const members = await getGrantMembers(this.store, grantId);
-      const expiresAt =
-        typeof expiresIn === 'number'
-          ? Date.now() + (expiresIn + this.clockTolerance) * 1000
-          : Infinity;
-      members.set(key, expiresAt);
-      await setGrantMembers(this.store, grantId, members);
-    }
+      const { userCode } = payload;
+      if (grantable.has(this.model) && typeof grantId === 'string') {
+        const members = await getGrantMembers(store, grantId);
+        const expiresAt =
+          typeof expiresIn === 'number'
+            ? Date.now() + (expiresIn + this.clockTolerance) * 1000
+            : Infinity;
+        members.set(key, expiresAt);
+        await setGrantMembers(store, grantId, members);
+      }
 
-    if (typeof userCode === 'string') {
-      await this.store.set(userCodeKeyFor(userCode), id, maxAge);
-    }
+      if (typeof userCode === 'string') {
+        await store.set(userCodeKeyFor(userCode), id, maxAge);
+      }
 
-    await this.store.set(key, payload, maxAge);
+      await store.set(key, payload, maxAge);
+    });
   }
 
   async revokeByGrantId(grantId: string): Promise<void> {
-    const grantKey = grantKeyFor(grantId);
-    const members = await getGrantMembers(this.store, grantId);
-
-    if (members.size === 0) {
-      return;
-    }
-
-    for (const token of members.keys()) {
-      const payload = await this.store.get(token);
-      await this.store.delete(token);
-
-      if (payload && typeof payload === 'object') {
-        const record = payload as Record<string, unknown> & { jti?: string };
-        const tokenId =
-          record.jti ?? token.slice(token.indexOf(':') + 1);
-        await removeSecondaryIndexes(this.store, tokenId, record);
+    await this.store.withMutation(async (store) => {
+      const grantKey = grantKeyFor(grantId);
+      // Retain the tombstone even when no members exist. Grant identifiers
+      // are never reissued; cleanup requires a separately verified policy.
+      await store.set(revokedGrantKeyFor(grantId), true);
+      const members = await getGrantMembers(store, grantId);
+      // Recover legacy orphan rows from the former non-atomic index.
+      const keys = new Set([
+        ...members.keys(),
+        ...await store.findGrantKeys(grantId, [...grantable]),
+      ]);
+      for (const token of keys) {
+        const payload = await store.get(token);
+        if (!payload || typeof payload !== 'object') {
+          await store.delete(token);
+          continue;
+        }
+        const record = payload as Record<string, unknown>;
+        // A stale index must not remove a token belonging to another grant.
+        if (record.grantId !== grantId ||
+            !grantable.has(token.slice(0, token.indexOf(':')))) continue;
+        await store.delete(token);
+        await removeSecondaryIndexes(store, token.slice(token.indexOf(':') + 1), record);
       }
-    }
-
-    await this.store.delete(grantKey);
+      await store.delete(grantKey);
+    });
   }
 }

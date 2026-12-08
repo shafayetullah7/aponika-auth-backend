@@ -82,6 +82,52 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     },
   );
 
+  it('preserves simultaneous membership, recovers orphan rows and refuses late writes', async () => {
+    const grantId = randomUUID();
+    const refresh = new OidcPostgresAdapter('RefreshToken', first);
+    const access = new OidcPostgresAdapter('AccessToken', second);
+    const grant = new OidcPostgresAdapter('Grant', first);
+    await grant.upsert(grantId, { accountId: 'test-account' }, 3600);
+    const ids = Array.from({ length: 8 }, () => randomUUID());
+    await Promise.all(ids.map((id, index) =>
+      (index % 2 === 0 ? refresh : access).upsert(id, { grantId }, 3600),
+    ));
+    const members = await first.get('grant:' + grantId);
+    expect(members).toBeInstanceOf(Map);
+    expect((members as Map<string, number>).size).toBe(ids.length);
+    const orphan = randomUUID();
+    await first.set('RefreshToken:' + orphan, { grantId }, 60_000);
+    const racing = randomUUID();
+    await Promise.allSettled([
+      access.upsert(racing, { grantId }, 3600),
+      refresh.revokeByGrantId(grantId),
+    ]);
+    for (const [index, id] of ids.entries()) {
+      expect(await (index % 2 === 0 ? refresh : access).find(id)).toBeUndefined();
+    }
+    expect(await first.get('RefreshToken:' + orphan)).toBeUndefined();
+    expect(await second.get('AccessToken:' + racing)).toBeUndefined();
+    await expect(access.upsert(randomUUID(), { grantId }, 3600)).rejects.toThrow('revoked');
+    await expect(grant.upsert(grantId, { accountId: 'test-account' }, 3600)).rejects.toThrow('revoked');
+    expect(await grant.find(grantId)).toBeUndefined();
+    const unaffected = randomUUID();
+    await access.upsert(unaffected, { grantId: randomUUID() }, 3600);
+    expect(await access.find(unaffected)).toBeDefined();
+  });
+
+  it('keeps the revocation marker for an empty grant and preserves consumed state', async () => {
+    const refresh = new OidcPostgresAdapter('RefreshToken', first);
+    const grantId = randomUUID();
+    await refresh.revokeByGrantId(grantId);
+    await expect(refresh.upsert(randomUUID(), { grantId }, 3600)).rejects.toThrow('revoked');
+    const id = randomUUID();
+    const payload = { grantId: randomUUID() };
+    await refresh.upsert(id, payload, 3600);
+    await refresh.consume(id);
+    await new OidcPostgresAdapter('RefreshToken', second).upsert(id, payload, 3600);
+    await expect(refresh.consume(id)).rejects.toThrow('already consumed');
+  });
+
   it('rejects expired, absent and non-object records without creating rows', async () => {
     const expired = 'RefreshToken:' + randomUUID();
     const missing = 'RefreshToken:' + randomUUID();
