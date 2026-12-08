@@ -1,4 +1,4 @@
-import { Module, forwardRef } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { JwtResourceGuardModule } from '@/libs/auth/jwt-resource.guard.module';
 import { OidcStatusAdmissionService } from './token/oidc-status-admission.service';
 import { OidcAccessStatusController } from './token/oidc-access-status.controller';
@@ -13,7 +13,6 @@ import { SessionModule } from '@/modules/session/session.module';
 import { UserAuthModule } from '@/modules/user-auth/user-auth.module';
 import { OAuthModule } from '@/modules/oauth/oauth.module';
 import { OidcBootConfigService } from './boot/oidc-boot.config';
-import { OidcClientRegistry } from './client/oidc-client.registry';
 import { OidcConsentController } from './consent/oidc-consent.controller';
 import { OidcConsentGrantService } from './consent/oidc-consent-grant.service';
 import { OidcAccountService } from './login/oidc-account.service';
@@ -35,7 +34,7 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
   imports: [
     DrizzleModule,
     OidcStorageModule,
-    forwardRef(() => OAuthModule),
+    OAuthModule,
     IdentityModule,
     SessionModule,
     CookieModule,
@@ -48,7 +47,6 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
   providers: [
     OidcBootConfigService,
     OidcJwksService,
-    OidcClientRegistry,
     OidcAccountService,
     OidcUserSessionBridge,
     OidcInteractionService,
@@ -66,6 +64,6 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
     OidcService,
   ],
   controllers: [OidcConsentController, OidcAccessStatusController],
-  exports: [OidcService, OidcClientRegistry, OidcJwksService],
+  exports: [OidcService, OidcJwksService],
 })
 export class OidcModule {}

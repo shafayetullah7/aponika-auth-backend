@@ -39,6 +39,8 @@ jobs:
           node-version: 22
       - run: npm install --global pnpm@10.24.0
       - run: pnpm install --frozen-lockfile
+      - name: Verify static Nest module dependency graph
+        run: node scripts/verify-module-graph.mjs
       - name: Verify adapter and independent connection regression
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/unit/oidc-postgres.adapter.spec.ts src/modules/oauth/oidc/__tests__/integration/oidc-postgres-consumption.integration.spec.ts
       - name: Verify provider refresh flow
@@ -53,6 +55,8 @@ jobs:
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/integration/oidc-access-status.http.spec.ts
       - name: Verify account lifecycle revocation
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/account/__tests__/unit/account.service.spec.ts src/modules/password-reset/__tests__/unit/password-reset.service.spec.ts src/modules/platform-admin/__tests__/unit/admin-user.service.spec.ts src/modules/session/__tests__/unit/account-revocation.service.spec.ts src/modules/oauth/__tests__/unit/oauth-client.service.spec.ts src/modules/oauth/__tests__/unit/oauth-client.admin-api.spec.ts
+      - name: Verify complete unit suite
+        run: pnpm test:unit
       - name: Verify compiler and build
         run: |
           pnpm typecheck
