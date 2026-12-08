@@ -23,6 +23,7 @@ describe('AdminUserService', () => {
     findLatestUserLogin: jest.fn(),
   };
 
+  const accountRevocation = { revoke: jest.fn(async (_id: string, operation: (tx: unknown) => Promise<void>) => operation('tx')) };
   let service: AdminUserService;
 
   const userRow = {
@@ -49,6 +50,7 @@ describe('AdminUserService', () => {
       identityRepository as unknown as IdentityRepository,
       userSessionRepository as unknown as UserSessionRepository,
       auditService as unknown as AuditService,
+      accountRevocation as never,
     );
   });
 
@@ -79,17 +81,16 @@ describe('AdminUserService', () => {
         ...userRow,
         user: { ...userRow.user, status: UserStatusEnum.SUSPENDED },
       });
-    userSessionRepository.revokeAllActiveByUserId.mockResolvedValue(2);
+    identityRepository.updateStatus.mockResolvedValue({ ...userRow.user, status: UserStatusEnum.SUSPENDED });
 
     const result = await service.suspend('user-1');
 
     expect(identityRepository.updateStatus).toHaveBeenCalledWith(
       'user-1',
       UserStatusEnum.SUSPENDED,
+      'tx',
     );
-    expect(userSessionRepository.revokeAllActiveByUserId).toHaveBeenCalledWith(
-      'user-1',
-    );
+    expect(accountRevocation.revoke).toHaveBeenCalledWith('user-1', expect.any(Function));
     expect(result.user.status).toBe(UserStatusEnum.SUSPENDED);
   });
 

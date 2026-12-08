@@ -118,6 +118,10 @@ For browser-only logout, the listener revokes the verified hosted session only; 
 
 Limits: the provider's initial protocol logout happens before the listener; the subsequent account-wide provider retirement, hosted-session revocation and audit share one database transaction and roll back together on failure. The initial protocol logout itself cannot be rolled back by that transaction. Retired grant, session and account-bound interaction IDs cannot be reused. PostgreSQL-backed provider and hosted interaction requests capture the current authorization generation before their work starts. An account-wide logout advances the generation in the same transaction; adapter writes for that account from older requests are rejected, including writes to new grant IDs. A new authenticated request can authorize again. This fence does not turn the whole HTTP response into a database transaction.
 
+### Account security transitions
+
+Password reset and admin suspension now use the account-wide provider revocation transaction. Hosted sessions and OIDC grants are retired alongside the password or status change; a failed transaction rolls back the changes. A reset access token is tied to the current OTP attempt and consumes it atomically before updating the password. Replacement OTPs and completed resets invalidate old access tokens. Reactivation does not restore retired grant IDs. Existing offline JWTs still require online enforcement for immediate invalidation.
+
 ### Revocation and retention policy
 
 - Retain grant, session and interaction revocation markers indefinitely for now: no verified maximum lifetime for stale writers has been established. Do not delete markers based only on token expiry. Retain account generation records and the global counter; never reset them independently. Monitor marker counts and database size before introducing a bounded cleanup policy.

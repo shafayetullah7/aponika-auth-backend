@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { I18nService } from 'nestjs-i18n';
 import { AuditActionEnum } from '@/_db/drizzle/enum/audit-action.enum';
 import { AuditActorTypeEnum } from '@/_db/drizzle/enum/audit-actor-type.enum';
-import { DrizzleService } from '@/_db/drizzle/drizzle.service';
+import { AccountRevocationService } from '@/modules/session/account-revocation.service';
 import { AppEnvService } from '@/libs/config/app-env.service';
 import { hashPassword, verifyPassword } from '@/libs/crypto/password';
 import { CustomException } from '@/libs/exceptions/custom.exception';
@@ -24,6 +25,8 @@ import { PasswordResetRateLimiterService } from './password-reset-rate-limiter.s
 type ResetTokenPayload = {
   email: string;
   purpose: 'reset-request' | 'reset-access';
+  attemptId?: string;
+  attemptProof?: string;
 };
 
 @Injectable()
@@ -37,7 +40,7 @@ export class PasswordResetService {
     private readonly otpService: OtpService,
     private readonly mailService: MailService,
     private readonly auditService: AuditService,
-    private readonly drizzleService: DrizzleService,
+    private readonly accountRevocation: AccountRevocationService,
     private readonly i18n: I18nService,
   ) {}
 
@@ -101,14 +104,20 @@ export class PasswordResetService {
 
     await this.verifyPendingOtp(pending, payload.otp, lang);
 
-    return this.generateAccessToken(email);
+    return this.generateAccessToken(email, pending.id, this.attemptProof(pending.otpHash));
   }
 
   async confirmReset(
     payload: ConfirmPasswordResetInput,
     lang: string = 'en',
   ): Promise<void> {
-    const email = await this.verifyAccessToken(payload.token, lang);
+    const authorization = await this.verifyAccessToken(payload.token, lang);
+    const email = authorization.email;
+    const pending = await this.attemptRepository.findByEmail(email);
+    if (!pending || pending.consumedAt || pending.expiresAt.getTime() <= Date.now() ||
+        pending.id !== authorization.attemptId || this.attemptProof(pending.otpHash) !== authorization.attemptProof) {
+      throw this.invalidAccessException(lang);
+    }
     const existing = await this.identityRepository.findByEmailWithCredentialAndProfile(
       email,
     );
@@ -123,13 +132,15 @@ export class PasswordResetService {
 
     const passwordHash = await hashPassword(payload.password);
 
-    await this.drizzleService.transaction(async (tx) => {
+    await this.accountRevocation.revoke(existing.user.id, async (tx) => {
+      if (!await this.attemptRepository.consumeForReset(email, pending.id, pending.otpHash, tx)) {
+        throw this.invalidAccessException(lang);
+      }
       await this.identityRepository.updatePasswordHash(
         existing.user.id,
         passwordHash,
         tx,
       );
-      await this.attemptRepository.deleteByEmail(email, tx);
 
       await this.auditService.record(
         {
@@ -161,9 +172,11 @@ export class PasswordResetService {
 
   private async generateAccessToken(
     email: string,
+    attemptId: string,
+    attemptProof: string,
   ): Promise<{ token: string; expiresAt: Date }> {
     const expiresIn = '5m';
-    const payload: ResetTokenPayload = { email, purpose: 'reset-access' };
+    const payload: ResetTokenPayload = { email, purpose: 'reset-access', attemptId, attemptProof };
     const token = await this.jwtService.signAsync(payload, {
       secret: this.appEnv.JWT_SECRET_RESET_ACCESS,
       expiresIn,
@@ -180,10 +193,10 @@ export class PasswordResetService {
     try {
       const payload = await this.jwtService.verifyAsync<ResetTokenPayload>(
         token,
-        { secret: this.appEnv.JWT_SECRET_RESET_REQUEST },
+        { secret: this.appEnv.JWT_SECRET_RESET_REQUEST, algorithms: ['HS256'] },
       );
 
-      if (payload.purpose !== 'reset-request') {
+      if (payload.purpose !== 'reset-request' || typeof payload.email !== 'string' || !payload.email) {
         throw new Error('Invalid token purpose');
       }
 
@@ -193,25 +206,34 @@ export class PasswordResetService {
     }
   }
 
-  private async verifyAccessToken(token: string, lang: string): Promise<string> {
+  private async verifyAccessToken(token: string, lang: string): Promise<ResetTokenPayload> {
     try {
       const payload = await this.jwtService.verifyAsync<ResetTokenPayload>(
         token,
-        { secret: this.appEnv.JWT_SECRET_RESET_ACCESS },
+        { secret: this.appEnv.JWT_SECRET_RESET_ACCESS, algorithms: ['HS256'] },
       );
 
-      if (payload.purpose !== 'reset-access') {
+      if (payload.purpose !== 'reset-access' || typeof payload.email !== 'string' || !payload.email ||
+          typeof payload.attemptId !== 'string' || typeof payload.attemptProof !== 'string') {
         throw new Error('Invalid token purpose');
       }
 
-      return payload.email;
+      return payload;
     } catch {
-      throw new CustomException({
-        message: this.i18n.t('message.error.invalidOtp', { lang }),
-        statusCode: HttpStatus.UNAUTHORIZED,
-        errorCode: ErrorCode.UNAUTHORIZED,
-      });
+      throw this.invalidAccessException(lang);
     }
+  }
+
+  private attemptProof(hash: string): string {
+    return createHash('sha256').update(hash).digest('hex');
+  }
+
+  private invalidAccessException(lang: string): CustomException {
+    return new CustomException({
+      message: this.i18n.t('message.error.invalidOtp', { lang }),
+      statusCode: HttpStatus.UNAUTHORIZED,
+      errorCode: ErrorCode.UNAUTHORIZED,
+    });
   }
 
   private async verifyPendingOtp(

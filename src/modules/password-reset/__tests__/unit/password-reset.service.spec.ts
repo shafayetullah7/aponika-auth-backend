@@ -2,7 +2,8 @@ import { JwtService } from '@nestjs/jwt';
 import { I18nService } from 'nestjs-i18n';
 import { AuditActionEnum } from '@/_db/drizzle/enum/audit-action.enum';
 import { UserStatusEnum } from '@/_db/drizzle/enum';
-import { DrizzleService } from '@/_db/drizzle/drizzle.service';
+import { createHash } from 'node:crypto';
+import { AccountRevocationService } from '@/modules/session/account-revocation.service';
 import { AppEnvService } from '@/libs/config/app-env.service';
 import { MailService } from '@/libs/mail/mail.service';
 import { OtpService } from '@/libs/otp/otp.service';
@@ -40,6 +41,7 @@ describe('PasswordResetService', () => {
     upsertAttempt: jest.fn(),
     findByEmail: jest.fn(),
     deleteByEmail: jest.fn(),
+    consumeForReset: jest.fn(),
   };
 
   const rateLimiter = {
@@ -61,10 +63,8 @@ describe('PasswordResetService', () => {
     record: jest.fn(),
   };
 
-  const drizzleService = {
-    transaction: jest.fn(async (callback: (tx: unknown) => Promise<void>) =>
-      callback({}),
-    ),
+  const accountRevocation = {
+    revoke: jest.fn(async (_id: string, callback: (tx: unknown) => Promise<void>) => callback({})),
   };
 
   const i18n = {
@@ -75,6 +75,8 @@ describe('PasswordResetService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    attemptRepository.consumeForReset.mockResolvedValue(true);
+    attemptRepository.findByEmail.mockResolvedValue({ id: 'attempt-1', otpHash: 'hash', expiresAt: new Date(Date.now() + 60_000), consumedAt: null });
     service = new PasswordResetService(
       jwtService as unknown as JwtService,
       appEnv as unknown as AppEnvService,
@@ -84,7 +86,7 @@ describe('PasswordResetService', () => {
       otpService as unknown as OtpService,
       mailService as unknown as MailService,
       auditService as unknown as AuditService,
-      drizzleService as unknown as DrizzleService,
+      accountRevocation as unknown as AccountRevocationService,
       i18n as unknown as I18nService,
     );
   });
@@ -135,6 +137,8 @@ describe('PasswordResetService', () => {
     jwtService.verifyAsync.mockResolvedValue({
       email: 'user@example.com',
       purpose: 'reset-access',
+      attemptId: 'attempt-1',
+      attemptProof: createHash('sha256').update('hash').digest('hex'),
     });
     identityRepository.findByEmailWithCredentialAndProfile.mockResolvedValue({
       user: { id: 'user-1', email: 'user@example.com' },
@@ -147,6 +151,8 @@ describe('PasswordResetService', () => {
       'en',
     );
 
+    expect(accountRevocation.revoke).toHaveBeenCalledWith('user-1', expect.any(Function));
+    expect(attemptRepository.consumeForReset).toHaveBeenCalledWith('user@example.com', 'attempt-1', 'hash', expect.anything());
     expect(identityRepository.updatePasswordHash).toHaveBeenCalledWith(
       'user-1',
       'hashed:NewPassword1!',
@@ -158,5 +164,21 @@ describe('PasswordResetService', () => {
       }),
       expect.anything(),
     );
+  });
+  it('rejects reset tokens if the attempt was replaced or consumed concurrently', async () => {
+    jwtService.verifyAsync.mockResolvedValue({
+      email: 'user@example.com', purpose: 'reset-access',
+      attemptId: 'attempt-1',
+      attemptProof: createHash('sha256').update('hash').digest('hex'),
+    });
+    identityRepository.findByEmailWithCredentialAndProfile.mockResolvedValue({
+      user: { id: 'user-1' },
+    });
+    attemptRepository.consumeForReset.mockResolvedValueOnce(false);
+    await expect(service.confirmReset({ token: 'access', password: 'NewPassword1!' })).rejects.toThrow();
+    expect(identityRepository.updatePasswordHash).not.toHaveBeenCalled();
+    attemptRepository.findByEmail.mockResolvedValueOnce(null);
+    await expect(service.confirmReset({ token: 'access', password: 'NewPassword1!' })).rejects.toThrow();
+    expect(identityRepository.updatePasswordHash).not.toHaveBeenCalled();
   });
 });

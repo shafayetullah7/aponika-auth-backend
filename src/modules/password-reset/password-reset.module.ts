@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { JwtModule } from '@nestjs/jwt';
 import { AuditModule } from '@/modules/audit/audit.module';
+import { SessionModule } from '@/modules/session/session.module';
 import { IdentityModule } from '@/modules/identity/identity.module';
 import { MailModule } from '@/libs/mail/mail.module';
 import { OtpService } from '@/libs/otp/otp.service';
@@ -10,7 +11,7 @@ import { PasswordResetRateLimiterService } from './password-reset-rate-limiter.s
 import { PasswordResetService } from './password-reset.service';
 
 @Module({
-  imports: [IdentityModule, AuditModule, MailModule, JwtModule.register({})],
+  imports: [SessionModule, IdentityModule, AuditModule, MailModule, JwtModule.register({})],
   controllers: [PasswordResetController],
   providers: [
     PasswordResetService,

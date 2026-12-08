@@ -51,6 +51,8 @@ jobs:
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/unit/oidc-user-session.bridge.spec.ts src/modules/oauth/oidc/__tests__/unit/oidc-interaction.service.spec.ts src/modules/oauth/oidc/__tests__/unit/oidc-account.service.spec.ts src/modules/oauth/oidc/__tests__/unit/oidc-access-status.service.spec.ts src/modules/platform-admin/__tests__/unit/platform-admin-auth.service.spec.ts
       - name: Verify access status HTTP contract and admission limits
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/integration/oidc-access-status.http.spec.ts
+      - name: Verify account lifecycle revocation
+        run: pnpm exec jest --runInBand --runTestsByPath src/modules/password-reset/__tests__/unit/password-reset.service.spec.ts src/modules/platform-admin/__tests__/unit/admin-user.service.spec.ts src/modules/session/__tests__/unit/account-revocation.service.spec.ts
       - name: Verify compiler and build
         run: |
           pnpm typecheck

@@ -1,3 +1,4 @@
+import { AccountRevocationService } from '@/modules/session/account-revocation.service';
 import { Injectable } from '@nestjs/common';
 import { UserStatusEnum } from '@/_db/drizzle/enum';
 import { AuditService } from '@/modules/audit/audit.service';
@@ -17,6 +18,7 @@ export class AdminUserService {
     private readonly identityRepository: IdentityRepository,
     private readonly userSessionRepository: UserSessionRepository,
     private readonly auditService: AuditService,
+    private readonly accountRevocation: AccountRevocationService,
   ) {}
 
   async list(query: ListAdminUsersQuery): Promise<{
@@ -76,8 +78,10 @@ export class AdminUserService {
   async suspend(id: string): Promise<TUserWithCredentialAndProfile> {
     await this.assertUserExists(id);
 
-    await this.identityRepository.updateStatus(id, UserStatusEnum.SUSPENDED);
-    await this.userSessionRepository.revokeAllActiveByUserId(id);
+    await this.accountRevocation.revoke(id, async (tx) => {
+      const updated = await this.identityRepository.updateStatus(id, UserStatusEnum.SUSPENDED, tx);
+      if (!updated) throw new AdminUserNotFoundError();
+    });
 
     const updated =
       await this.identityRepository.findByIdWithCredentialAndProfile(id);

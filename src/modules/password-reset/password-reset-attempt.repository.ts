@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import {
   passwordResetAttemptsTable,
@@ -55,6 +55,19 @@ export class PasswordResetAttemptRepository {
       .returning();
 
     return row;
+  }
+
+  async consumeForReset(email: string, id: string, otpHash: string, tx: DrizzleTx): Promise<boolean> {
+    const [row] = await tx.delete(passwordResetAttemptsTable)
+      .where(and(
+        eq(passwordResetAttemptsTable.email, email),
+        eq(passwordResetAttemptsTable.id, id),
+        eq(passwordResetAttemptsTable.otpHash, otpHash),
+        isNull(passwordResetAttemptsTable.consumedAt),
+        sql`${passwordResetAttemptsTable.expiresAt} > clock_timestamp()`,
+      ))
+      .returning({ id: passwordResetAttemptsTable.id });
+    return Boolean(row);
   }
 
   async markConsumed(email: string, tx?: DrizzleTx): Promise<void> {
