@@ -43,6 +43,8 @@ jobs:
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/unit/oidc-postgres.adapter.spec.ts src/modules/oauth/oidc/__tests__/integration/oidc-postgres-consumption.integration.spec.ts
       - name: Verify provider refresh flow
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/integration/oidc-refresh-token.integration.spec.ts
+      - name: Verify PostgreSQL-backed HTTP lifecycle across provider instances
+        run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/integration/oidc-postgres-http.integration.spec.ts
       - name: Verify compiler and build
         run: |
           pnpm typecheck

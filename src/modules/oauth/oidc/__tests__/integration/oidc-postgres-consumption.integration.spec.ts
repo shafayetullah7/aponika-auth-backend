@@ -63,11 +63,13 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
         .from(oidcProviderStorageTable)
         .where(eq(oidcProviderStorageTable.storageKey, key));
       const outcomes = await Promise.allSettled([
-        new OidcPostgresAdapter(model, first).consume(id),
-        new OidcPostgresAdapter(model, second).consume(id),
+        first.consume(key, Math.floor(Date.now() / 1000)),
+        second.consume(key, Math.floor(Date.now() / 1000)),
       ]);
-      expect(outcomes.filter((result) => result.status === 'fulfilled')).toHaveLength(1);
-      expect(outcomes.filter((result) => result.status === 'rejected')).toHaveLength(1);
+      expect(outcomes).toEqual(expect.arrayContaining([
+        { status: 'fulfilled', value: true },
+        { status: 'fulfilled', value: false },
+      ]));
       const [after] = await firstDb
         .select()
         .from(oidcProviderStorageTable)
@@ -125,7 +127,9 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     await refresh.upsert(id, payload, 3600);
     await refresh.consume(id);
     await new OidcPostgresAdapter('RefreshToken', second).upsert(id, payload, 3600);
-    await expect(refresh.consume(id)).rejects.toThrow('already consumed');
+    await expect(refresh.consume(id)).rejects.toThrow('invalid_grant');
+    expect(await refresh.find(id)).toBeUndefined();
+    expect(await first.get('revokedGrant:' + payload.grantId)).toBe(true);
   });
 
   it('rejects expired, absent and non-object records without creating rows', async () => {

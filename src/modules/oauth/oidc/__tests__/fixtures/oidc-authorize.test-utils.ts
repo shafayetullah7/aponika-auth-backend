@@ -21,6 +21,7 @@ import { OidcInteractionService } from '../../login/oidc-interaction.service';
 import { OidcLogoutUiService } from '../../logout/oidc-logout-ui.service';
 import { OidcEndSessionListener } from '../../logout/oidc-end-session.listener';
 import { OidcJwksService } from '../../boot/oidc-jwks.service';
+import type { OidcProviderStorageRepository } from '../../provider/oidc-provider-storage.repository';
 import { OidcProviderFactory } from '../../provider/oidc-provider.factory';
 import { OidcResourceConfigService } from '../../token/oidc-resource.config';
 import { OidcTokenClaimsService } from '../../token/oidc-token-claims.service';
@@ -305,6 +306,7 @@ export async function followOidcRedirectsUntil(
 }
 
 type CreateOidcTestServerOptions = {
+  storageRepository?: OidcProviderStorageRepository;
   appEnv?: AppEnvService;
   registry?: OidcClientRegistry;
   sessionBridge: Pick<OidcUserSessionBridge, 'resolveAuthenticatedUser'>;
@@ -392,7 +394,7 @@ export async function createOidcTestServer(
     consentGrantService,
     hostedErrorService,
     logoutUiService,
-    {} as never,
+    options.storageRepository ?? ({} as never),
   );
   const provider = await factory.create();
 

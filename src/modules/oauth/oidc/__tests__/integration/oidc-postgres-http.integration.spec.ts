@@ -1,0 +1,166 @@
+import { Pool } from 'pg';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { DrizzleService } from '@/_db/drizzle/drizzle.service';
+import * as schema from '@/_db/drizzle/schema';
+import { OidcProviderStorageRepository } from '../../provider/oidc-provider-storage.repository';
+import { OidcClientRegistry } from '../../client/oidc-client.registry';
+import { OIDC_ROUTE_PATHS } from '../../provider/oidc-routes.constants';
+import {
+  closeOidcTestServer,
+  createAuthenticatedSessionBridge,
+  createOidcTestServer,
+  createPkcePair,
+  createTestAppEnv,
+  exchangeAuthorizationCode,
+  exchangeRefreshToken,
+  obtainAuthorizationCode,
+  seedByteForgeWebClient,
+} from '../fixtures/oidc-authorize.test-utils';
+
+const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
+
+(enabled ? describe : describe.skip)('PostgreSQL OIDC HTTP lifecycle', () => {
+  type ServerFixture = Awaited<ReturnType<typeof createOidcTestServer>>;
+  let pools: Pool[] = [];
+  let stores: OidcProviderStorageRepository[] = [];
+  let servers: ServerFixture[] = [];
+
+  beforeAll(async () => {
+    if (process.env.CI !== 'true' || process.env.NODE_ENV !== 'test') {
+      throw new Error('Use only the disposable CI PostgreSQL service');
+    }
+    pools = Array.from({ length: 2 }, () => new Pool({
+      host: '127.0.0.1', port: 5432, user: 'oidc_ci',
+      password: 'oidc_ci', database: 'oidc_ci', max: 2,
+      connectionTimeoutMillis: 3000,
+    }));
+    await pools[0].query(`
+      CREATE TABLE IF NOT EXISTS oidc_provider_storage (
+        storage_key text PRIMARY KEY,
+        payload jsonb NOT NULL,
+        expires_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    stores = pools.map((pool) => new OidcProviderStorageRepository(
+      new DrizzleService(drizzle(pool, { schema })),
+    ));
+  });
+
+  beforeEach(async () => {
+    await pools[0].query('TRUNCATE oidc_provider_storage');
+    servers = [];
+    for (const storageRepository of stores) {
+      const registry = new OidcClientRegistry({} as never);
+      seedByteForgeWebClient(registry);
+      servers.push(await createOidcTestServer({
+        registry,
+        sessionBridge: createAuthenticatedSessionBridge(),
+        appEnv: createTestAppEnv({ OIDC_STORAGE_BACKEND: 'postgres' }),
+        storageRepository,
+      }));
+    }
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    await Promise.all(servers.map(({ server }) => closeOidcTestServer(server)));
+  });
+
+  afterAll(async () => {
+    await Promise.all(pools.map((pool) => pool.end()));
+  });
+
+  async function authorize(server = servers[0]) {
+    const { verifier, challenge } = createPkcePair();
+    const code = await obtainAuthorizationCode(server.agent, challenge);
+    const response = await exchangeAuthorizationCode(server.agent, code, verifier).expect(200);
+    const token = response.body.refresh_token as string;
+    expect(token).toBeTruthy();
+    const row = await stores[0].get('RefreshToken:' + token) as { grantId: string };
+    expect(row.grantId).toBeTruthy();
+    return { token, grantId: row.grantId };
+  }
+
+  async function assertRetired(grantId: string) {
+    expect(await stores[0].get('revokedGrant:' + grantId)).toBe(true);
+    expect(await stores[1].findGrantKeys(grantId, ['RefreshToken', 'AccessToken', 'AuthorizationCode'])).toEqual([]);
+  }
+
+  it('rotates across instances, revokes replayed family and permits fresh authorization', async () => {
+    const initial = await authorize();
+    const rotated = await exchangeRefreshToken(servers[1].agent, initial.token).expect(200);
+    const next = rotated.body.refresh_token as string;
+    expect(next).not.toBe(initial.token);
+    await exchangeRefreshToken(servers[0].agent, initial.token).expect(400);
+    await assertRetired(initial.grantId);
+    const refused = await exchangeRefreshToken(servers[1].agent, next).expect(400);
+    expect(refused.body.error).toBe('invalid_grant');
+    const fresh = await authorize();
+    expect(fresh.grantId).not.toBe(initial.grantId);
+    await exchangeRefreshToken(servers[1].agent, fresh.token).expect(200);
+  }, 30000);
+
+  it('revokes the family when both HTTP requests read the same unused token', async () => {
+    const initial = await authorize();
+    const key = 'RefreshToken:' + initial.token;
+    let arrivals = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const timer = setTimeout(release, 5000);
+    for (const store of stores) {
+      const get = store.get.bind(store);
+      let seen = false;
+      jest.spyOn(store, 'get').mockImplementation(async (storageKey, tx) => {
+        const value = await get(storageKey, tx);
+        if (!tx && storageKey === key && !seen) {
+          seen = true;
+          expect(value).toBeDefined();
+          expect(value).not.toHaveProperty('consumed');
+          if (++arrivals === 2) release();
+          await gate;
+        }
+        return value;
+      });
+    }
+    try {
+      const responses = await Promise.all(servers.map(({ agent }) =>
+        exchangeRefreshToken(agent, initial.token).timeout({ deadline: 15000 }),
+      ));
+      expect(arrivals).toBe(2);
+      expect(responses.filter((response) => response.status === 200).length).toBeLessThanOrEqual(1);
+      expect(responses.some((response) => response.status === 400 && response.body.error === 'invalid_grant')).toBe(true);
+      await assertRetired(initial.grantId);
+      for (const response of responses) {
+        if (response.status === 200) {
+          await exchangeRefreshToken(servers[0].agent, response.body.refresh_token).expect(400);
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+      release();
+    }
+  }, 30000);
+
+  it('rejects refresh racing with explicit HTTP revocation and preserves another grant', async () => {
+    const initial = await authorize();
+    const other = await authorize(servers[1]);
+    expect(other.grantId).not.toBe(initial.grantId);
+    const [refresh, revoked] = await Promise.all([
+      exchangeRefreshToken(servers[0].agent, initial.token).timeout({ deadline: 15000 }),
+      servers[1].agent.post(OIDC_ROUTE_PATHS.revocation).type('form').send({
+        client_id: 'byte-forge-web',
+        token: initial.token,
+        token_type_hint: 'refresh_token',
+      }).timeout({ deadline: 15000 }),
+    ]);
+    expect(revoked.status).toBe(200);
+    await assertRetired(initial.grantId);
+    await exchangeRefreshToken(servers[1].agent, initial.token).expect(400);
+    if (refresh.status === 200) {
+      await exchangeRefreshToken(servers[1].agent, refresh.body.refresh_token).expect(400);
+    }
+    await exchangeRefreshToken(servers[0].agent, other.token).expect(200);
+  }, 30000);
+});

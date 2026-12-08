@@ -115,11 +115,10 @@ describe('OidcPostgresAdapter', () => {
     await adapter.consume('token-1');
     const consumed = await adapter.find('token-1');
     expect(consumed).toMatchObject({ consumed: expect.any(Number) });
-    await expect(adapter.consume('token-1')).rejects.toThrow(
-      'already consumed',
-    );
-    await expect(adapter.consume('missing')).rejects.toThrow('missing');
-    expect(await adapter.find('token-1')).toEqual(consumed);
+    await expect(adapter.consume('token-1')).rejects.toThrow('invalid_grant');
+    await expect(adapter.consume('missing')).rejects.toThrow('invalid_grant');
+    expect(await adapter.find('token-1')).toBeUndefined();
+    expect(await repository.get('revokedGrant:grant-1')).toBe(true);
   });
 
   it('round-trips nonexpiring grant membership through JSON', () => {

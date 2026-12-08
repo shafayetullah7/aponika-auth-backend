@@ -114,6 +114,34 @@ async function removeIndexes(
   }
 }
 
+async function revokeGrant(store: OidcStorageMutation, grantId: string): Promise<void> {
+  const grantKey = grantKeyFor(grantId);
+  // Retain the tombstone even when no members exist. Grant identifiers
+  // are never reissued; cleanup requires a separately verified policy.
+  await store.set(revokedGrantKeyFor(grantId), true);
+  const members = await getGrantMembers(store, grantId);
+  // Recover legacy orphan rows from the former non-atomic index.
+  const keys = new Set([
+    ...members.keys(),
+    ...await store.findGrantKeys(grantId, [...grantable]),
+  ]);
+  for (const token of keys) {
+    const payload = await store.get(token);
+    if (!payload || typeof payload !== 'object') {
+      await store.delete(token);
+      continue;
+    }
+    const record = payload as Record<string, unknown>;
+    // A stale index must not remove a token belonging to another grant.
+    if (record.grantId !== grantId ||
+        !grantable.has(token.slice(0, token.indexOf(':')))) continue;
+    await store.delete(token);
+    await removeSecondaryIndexes(store, token.slice(token.indexOf(':') + 1), record);
+  }
+  await store.delete(grantKey);
+
+}
+
 function epochTime(): number {
   return Math.floor(Date.now() / 1000);
 }
@@ -148,10 +176,31 @@ export class OidcPostgresAdapter {
   }
 
   async consume(id: string): Promise<void> {
-    if (!(await this.store.withMutation((store) => store.consume(this.key(id), epochTime())))) {
-      // Returning normally would allow oidc-provider to continue issuing tokens.
-      // Do not include the storage key or token identifier in the error.
-      throw new Error('OIDC model missing, expired or already consumed');
+    const consumed = await this.store.withMutation(async (store) => {
+      const key = this.key(id);
+      if (await store.consume(key, epochTime())) return true;
+
+      // The provider may have read the unused token before another request
+      // consumed it. Revoke that family inside the same transaction.
+      if (this.model === 'RefreshToken') {
+        const existing = await store.get(key);
+        if (existing && typeof existing === 'object') {
+          const record = existing as Record<string, unknown>;
+          if (Object.hasOwn(record, 'consumed') && typeof record.grantId === 'string') {
+            await revokeGrant(store, record.grantId);
+            await store.delete(`Grant:${record.grantId}`);
+          }
+        }
+      }
+      return false;
+    });
+
+    if (!consumed) {
+      // Throw only after commit, otherwise replay revocation rolls back.
+      const { errors } = (await import('oidc-provider')) as {
+        errors: { InvalidGrant: new (detail: string) => Error };
+      };
+      throw new errors.InvalidGrant('OIDC model missing, expired or already consumed');
     }
   }
 
@@ -240,31 +289,6 @@ export class OidcPostgresAdapter {
   }
 
   async revokeByGrantId(grantId: string): Promise<void> {
-    await this.store.withMutation(async (store) => {
-      const grantKey = grantKeyFor(grantId);
-      // Retain the tombstone even when no members exist. Grant identifiers
-      // are never reissued; cleanup requires a separately verified policy.
-      await store.set(revokedGrantKeyFor(grantId), true);
-      const members = await getGrantMembers(store, grantId);
-      // Recover legacy orphan rows from the former non-atomic index.
-      const keys = new Set([
-        ...members.keys(),
-        ...await store.findGrantKeys(grantId, [...grantable]),
-      ]);
-      for (const token of keys) {
-        const payload = await store.get(token);
-        if (!payload || typeof payload !== 'object') {
-          await store.delete(token);
-          continue;
-        }
-        const record = payload as Record<string, unknown>;
-        // A stale index must not remove a token belonging to another grant.
-        if (record.grantId !== grantId ||
-            !grantable.has(token.slice(0, token.indexOf(':')))) continue;
-        await store.delete(token);
-        await removeSecondaryIndexes(store, token.slice(token.indexOf(':') + 1), record);
-      }
-      await store.delete(grantKey);
-    });
+    await this.store.withMutation((store) => revokeGrant(store, grantId));
   }
 }
