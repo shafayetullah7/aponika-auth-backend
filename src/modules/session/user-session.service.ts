@@ -59,6 +59,13 @@ export class UserSessionService {
     return this.userSessionRepository.revoke(sessionId);
   }
 
+  async revokeSessionForUser(
+    sessionId: string,
+    userId: string,
+  ): Promise<TUserSession | null> {
+    return this.userSessionRepository.revokeForUser(sessionId, userId);
+  }
+
   async revokeAllActiveByUserId(userId: string): Promise<number> {
     return this.userSessionRepository.revokeAllActiveByUserId(userId);
   }

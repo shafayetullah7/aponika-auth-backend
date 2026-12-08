@@ -1,10 +1,12 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { AppEnvService } from '@/libs/config/app-env.service';
+import { isAllDevicesLogoutState, readEndSessionLogoutState } from '../provider/oidc-provider.types';
 
 type OidcLogoutHtmlContext = {
   type?: string;
   status?: number;
   body?: string;
+  set?: (name: string, value: string) => void;
 };
 
 const LOGOUT_CONFIRM_FIELD =
@@ -16,13 +18,29 @@ export class OidcLogoutUiService {
 
   constructor(private readonly appEnv: AppEnvService) {}
 
-  /** Auto-submit RP-initiated logout confirmation (browser flow). */
+  /** Only current-browser logout is automatic; broader scope needs consent. */
   logoutSource = async (
     ctx: OidcLogoutHtmlContext,
     form: string,
   ): Promise<void> => {
     ctx.type = 'html';
     ctx.status = 200;
+    ctx.set?.('X-Frame-Options', 'DENY');
+    ctx.set?.('Content-Security-Policy', "frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+    if (isAllDevicesLogoutState(readEndSessionLogoutState(ctx))) {
+      ctx.body = `<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Confirm sign out</title></head>
+<body>
+  <h1>Sign out of Aponika</h1>
+  <p>Choose whether to sign out of this browser or all your hosted login sessions.</p>
+  ${form}
+  <button type="submit" form="op.logoutForm" name="logout" value="yes">This browser only</button>
+  <button type="submit" form="op.logoutForm" name="logout" value="all">Sign out of all devices</button>
+</body>
+</html>`;
+      return;
+    }
     ctx.body = `<!DOCTYPE html>
 <html>
 <head>

@@ -373,7 +373,8 @@ export class UserAuthService {
     userId: string,
     ip?: string | null,
   ): Promise<void> {
-    await this.userSessionService.revokeSession(sessionId);
+    const revoked = await this.userSessionService.revokeSessionForUser(sessionId, userId);
+    if (!revoked) return;
 
     await this.auditService.record({
       actorType: AuditActorTypeEnum.USER,

@@ -21,6 +21,16 @@ describe('OidcLogoutUiService', () => {
     expect(ctx.body).toContain("document.getElementById('op.logoutForm').submit()");
   });
 
+  it('requires a user click for all-device logout', async () => {
+    const service = new OidcLogoutUiService(appEnv);
+    const ctx = { oidc: { params: { state: 'all.request' } }, body: '', set: jest.fn() };
+    await service.logoutSource(ctx, providerForm);
+    expect(ctx.body).toContain('name="logout" value="all"');
+    expect(ctx.body).not.toContain('<script>');
+    expect(ctx.body).not.toContain('type="hidden" name="logout"');
+    expect(ctx.set).toHaveBeenCalledWith('X-Frame-Options', 'DENY');
+  });
+
   it('does not duplicate logout when the provider already rendered it', async () => {
     const service = new OidcLogoutUiService(appEnv);
     const ctx: { type?: string; status?: number; body?: string } = {};

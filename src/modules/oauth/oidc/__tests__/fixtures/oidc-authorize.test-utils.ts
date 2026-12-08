@@ -319,6 +319,7 @@ type CreateOidcTestServerOptions = {
   endSession?: {
     userAuthService?: Pick<UserAuthService, 'logoutAllActiveSessions' | 'logout'>;
     cookieService?: CookieService;
+    hostedAccessToken?: string;
   };
 };
 
@@ -414,6 +415,14 @@ export async function createOidcTestServer(
       userAuthService as UserAuthService,
       cookieService,
       new JwtService({}),
+      appEnv,
+      {
+        getSessionWithUser: jest.fn().mockResolvedValue({
+          user: { id: AUTHENTICATED_TEST_USER.user.id },
+          session: { id: AUTHENTICATED_TEST_USER.session.id, userId: AUTHENTICATED_TEST_USER.user.id },
+        }),
+        isSessionActive: jest.fn().mockReturnValue(true),
+      } as never,
     );
     endSessionListener.attach(provider);
     endSession = {
@@ -430,6 +439,9 @@ export async function createOidcTestServer(
     const parsed = parseUrl(req.url ?? '/', true);
     const pathname = parsed.pathname ?? '/';
     augmentRequest(req, pathname);
+    if (options.endSession?.hostedAccessToken) {
+      Object.assign(req, { cookies: { userAccessToken: options.endSession.hostedAccessToken } });
+    }
 
     if (pathname.startsWith(`${OIDC_INTERACTION_PATH_PREFIX}/`)) {
         void interactionService
@@ -605,6 +617,7 @@ export async function completeRpInitiatedLogout(
     post_logout_redirect_uri: string;
     state?: string;
   },
+  confirmedScope?: 'yes' | 'all',
 ): Promise<{ redirectUrl: string; setCookie?: string[] }> {
   const initRes = await agent
     .get(OIDC_ROUTE_PATHS.endSession)
@@ -619,7 +632,7 @@ export async function completeRpInitiatedLogout(
   const confirmRes = await agent
     .post(resolveAuthorizeRedirect(form.action))
     .type('form')
-    .send(form.fields)
+    .send(confirmedScope ? { ...form.fields, logout: confirmedScope } : form.fields)
     .redirects(0)
     .expect(303);
 

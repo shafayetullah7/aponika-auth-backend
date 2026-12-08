@@ -48,6 +48,7 @@ describe('UserAuthService', () => {
     getSessionWithUser: jest.fn(),
     isSessionActive: jest.fn(),
     revokeSession: jest.fn(),
+    revokeSessionForUser: jest.fn(),
     revokeAllActiveByUserId: jest.fn(),
   };
 
@@ -479,6 +480,13 @@ describe('UserAuthService', () => {
         ip: '127.0.0.1',
       }),
     );
+  });
+
+  it('does not audit a foreign or absent session as revoked', async () => {
+    userSessionService.revokeSessionForUser.mockResolvedValueOnce(null);
+    await service.logout(session.id, user.id, '127.0.0.1');
+    expect(userSessionService.revokeSessionForUser).toHaveBeenCalledWith(session.id, user.id);
+    expect(auditService.record).not.toHaveBeenCalled();
   });
 
   it('revokes all active sessions and audits bulk logout', async () => {

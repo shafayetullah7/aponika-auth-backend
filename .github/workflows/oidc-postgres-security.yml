@@ -45,6 +45,8 @@ jobs:
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/integration/oidc-refresh-token.integration.spec.ts
       - name: Verify PostgreSQL-backed HTTP lifecycle across provider instances
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/integration/oidc-postgres-http.integration.spec.ts
+      - name: Verify hosted logout authorization
+        run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/unit/oidc-end-session.listener.spec.ts src/modules/oauth/oidc/__tests__/unit/oidc-logout-ui.service.spec.ts src/modules/oauth/oidc/__tests__/integration/oidc-end-session.integration.spec.ts src/modules/user-auth/__tests__/unit/user-auth.service.spec.ts
       - name: Verify compiler and build
         run: |
           pnpm typecheck

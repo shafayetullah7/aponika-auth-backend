@@ -142,6 +142,24 @@ export class UserSessionRepository {
     return row ?? null;
   }
 
+  async revokeForUser(
+    id: string,
+    userId: string,
+    tx?: DrizzleTx,
+  ): Promise<TUserSession | null> {
+    const [row] = await this.drizzleService.getExecutor(tx)
+      .update(userSessionsTable)
+      .set({ revokedAt: new Date() })
+      .where(and(
+        eq(userSessionsTable.id, id),
+        eq(userSessionsTable.userId, userId),
+        isNull(userSessionsTable.revokedAt),
+        gt(userSessionsTable.expiresAt, new Date()),
+      ))
+      .returning();
+    return row ?? null;
+  }
+
   async revokeAllActiveByUserId(
     userId: string,
     tx?: DrizzleTx,

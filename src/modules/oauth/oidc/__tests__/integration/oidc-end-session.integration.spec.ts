@@ -1,3 +1,5 @@
+import { JwtService } from '@nestjs/jwt';
+import { createTestAppEnv } from '../fixtures/oidc-authorize.test-utils';
 import { OidcClientRegistry } from '../../client/oidc-client.registry';
 import {
   AUTHENTICATED_TEST_USER,
@@ -77,7 +79,7 @@ describe('OIDC end_session integration', () => {
     }
   });
 
-  it('revokes all hosted sessions when end_session state has all. prefix', async () => {
+  it('revokes all hosted sessions only with explicit confirmation and verified cookie', async () => {
     const logoutAllActiveSessions = jest.fn().mockResolvedValue(undefined);
     const logout = jest.fn().mockResolvedValue(undefined);
     const cookieService = createNodeCompatibleCookieService();
@@ -90,6 +92,11 @@ describe('OIDC end_session integration', () => {
       endSession: {
         userAuthService: { logoutAllActiveSessions, logout },
         cookieService,
+        hostedAccessToken: new JwtService({}).sign({
+          sub: AUTHENTICATED_TEST_USER.user.id,
+          sessionId: AUTHENTICATED_TEST_USER.session.id,
+          role: 'user',
+        }, { secret: createTestAppEnv().JWT_USER_ACCESS_SECRET, expiresIn: 60 }),
       },
     });
 
@@ -99,7 +106,7 @@ describe('OIDC end_session integration', () => {
         id_token_hint: tokens.id_token,
         post_logout_redirect_uri: POST_LOGOUT_URI,
         state: 'all.logout-state',
-      });
+      }, 'all');
 
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
@@ -154,7 +161,7 @@ describe('OIDC end_session integration', () => {
       });
 
       expect(logoutAllActiveSessions).not.toHaveBeenCalled();
-      expect(logout).not.toHaveBeenCalled();
+      expect(logout).toHaveBeenCalledWith(AUTHENTICATED_TEST_USER.session.id, AUTHENTICATED_TEST_USER.user.id, expect.any(String));
     } finally {
       await closeOidcTestServer(server);
     }

@@ -1,20 +1,23 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Request, Response } from 'express';
+import { AppEnvService } from '@/libs/config/app-env.service';
 import { CookieService } from '@/libs/cookie/cookie.service';
 import { UserAuthService } from '@/modules/user-auth/user-auth.service';
+import { UserSessionService } from '@/modules/session/user-session.service';
 import type { OidcProviderInstance } from '../provider/oidc-provider.factory';
 import {
   isAllDevicesLogoutState,
   isOidcEndSessionSuccessContext,
-  readEndSessionAccountId,
   readEndSessionLogoutState,
   readOidcExpressPair,
 } from '../provider/oidc-provider.types';
 
 type HostedAccessPayload = {
-  sub?: string;
-  sessionId?: string;
+  sub: string;
+  sessionId: string;
+  role: 'user';
+  exp: number;
 };
 
 @Injectable()
@@ -25,6 +28,8 @@ export class OidcEndSessionListener {
     private readonly userAuthService: UserAuthService,
     private readonly cookieService: CookieService,
     private readonly jwtService: JwtService,
+    private readonly appEnv: AppEnvService,
+    private readonly userSessionService: UserSessionService,
   ) {}
 
   attach(provider: OidcProviderInstance): void {
@@ -34,86 +39,80 @@ export class OidcEndSessionListener {
   }
 
   private handleEndSessionSuccess(ctx: unknown): void {
-    if (!isOidcEndSessionSuccessContext(ctx)) {
-      return;
-    }
-
+    if (!isOidcEndSessionSuccessContext(ctx)) return;
     const pair = readOidcExpressPair(ctx);
-    if (!pair) {
-      return;
-    }
+    if (!pair) return;
 
     const req = pair.req as Request;
     const res = pair.res as Response;
     const hosted = this.readHostedAccessPayload(req);
-    const accountId =
-      readEndSessionAccountId(ctx) ?? hosted?.sub;
+    // Only the actual provider session, not an RP hint, establishes the account.
+    const accountId = ctx.oidc?.session?.accountId;
+    const params = ctx.oidc?.params as { logout?: string } | undefined;
+    const confirmed = params?.logout === 'yes' || params?.logout === 'all';
 
-    // Clear hosted SSO cookies with the same Domain/path/SameSite/Secure as set
-    // (COOKIE_DOMAIN must span :3010 issuer + :3011 login UI). Sync — OP redirects after emit.
+    // Cookie clearing must be synchronous, before the provider redirects.
+    if (!confirmed) return;
     this.cookieService.clearUserTokens(res);
 
-    if (!accountId) {
-      return;
-    }
+    if (!hosted || !accountId || hosted.sub !== accountId) return;
 
-    const ip = req.ip ?? ctx.ip ?? null;
-    const logoutState = readEndSessionLogoutState(ctx);
+    const all =
+      params?.logout === 'all' &&
+      isAllDevicesLogoutState(readEndSessionLogoutState(ctx));
 
-    if (isAllDevicesLogoutState(logoutState)) {
-      void this.revokeAllHostedSessions(accountId, ip);
-      return;
-    }
-
-    if (hosted?.sessionId) {
-      void this.revokeCurrentHostedSession(hosted.sessionId, accountId, ip);
-    }
+    void this.revokeHostedSession(
+      hosted,
+      all,
+      req.ip ?? ctx.ip ?? null,
+    );
   }
 
   private readHostedAccessPayload(req: Request): HostedAccessPayload | undefined {
     const raw = req.cookies?.userAccessToken;
-    if (typeof raw !== 'string' || !raw.trim()) {
-      return undefined;
-    }
+    if (typeof raw !== 'string' || !raw.trim()) return undefined;
 
-    const decoded = this.jwtService.decode(raw.trim()) as HostedAccessPayload | null;
-    if (!decoded || typeof decoded !== 'object') {
-      return undefined;
-    }
-
-    return {
-      sub: typeof decoded.sub === 'string' ? decoded.sub : undefined,
-      sessionId:
-        typeof decoded.sessionId === 'string' ? decoded.sessionId : undefined,
-    };
-  }
-
-  private async revokeCurrentHostedSession(
-    sessionId: string,
-    userId: string,
-    ip: string | null,
-  ): Promise<void> {
     try {
-      await this.userAuthService.logout(sessionId, userId, ip);
-    } catch (error: unknown) {
-      this.logger.warn(
-        'Failed to revoke current hosted login session during OIDC end_session',
-        error instanceof Error ? error.stack : error,
-      );
+      const payload = this.jwtService.verify<HostedAccessPayload>(raw.trim(), {
+        secret: this.appEnv.JWT_USER_ACCESS_SECRET,
+        algorithms: ['HS256'],
+      });
+      if (
+        payload.role !== 'user' ||
+        typeof payload.sub !== 'string' ||
+        !payload.sub ||
+        typeof payload.sessionId !== 'string' ||
+        !payload.sessionId ||
+        typeof payload.exp !== 'number' ||
+        !Number.isFinite(payload.exp)
+      ) return undefined;
+      return payload;
+    } catch {
+      return undefined;
     }
   }
 
-  private async revokeAllHostedSessions(
-    userId: string,
+  private async revokeHostedSession(
+    hosted: HostedAccessPayload,
+    all: boolean,
     ip: string | null,
   ): Promise<void> {
     try {
-      await this.userAuthService.logoutAllActiveSessions(userId, ip);
-    } catch (error: unknown) {
-      this.logger.warn(
-        'Failed to revoke hosted login session during OIDC end_session',
-        error instanceof Error ? error.stack : error,
-      );
+      const record = await this.userSessionService.getSessionWithUser(hosted.sessionId);
+      if (
+        !record ||
+        record.user.id !== hosted.sub ||
+        record.session.userId !== hosted.sub ||
+        !this.userSessionService.isSessionActive(record.session)
+      ) return;
+
+      if (all) {
+        await this.userAuthService.logoutAllActiveSessions(hosted.sub, ip);
+      } else {
+        await this.userAuthService.logout(hosted.sessionId, hosted.sub, ip);
+      }
+    } catch {
+      this.logger.warn('Failed to revoke verified hosted login session during OIDC end_session');
     }
   }
 }

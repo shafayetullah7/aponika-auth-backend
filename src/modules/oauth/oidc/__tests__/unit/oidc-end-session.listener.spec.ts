@@ -72,141 +72,105 @@ describe('readEndSessionLogoutState', () => {
 });
 
 describe('OidcEndSessionListener', () => {
-  const userAuthService = {
+  const secret = 'disposable-unit-test-secret-not-production';
+  const jwt = new JwtService({});
+  const auth = {
     logoutAllActiveSessions: jest.fn().mockResolvedValue(undefined),
     logout: jest.fn().mockResolvedValue(undefined),
-  } as unknown as UserAuthService;
-
-  const cookieService = {
-    clearUserTokens: jest.fn(),
-  } as unknown as CookieService;
-
-  const jwtService = {
-    decode: jest.fn(),
-  } as unknown as JwtService;
-
+  };
+  const cookies = { clearUserTokens: jest.fn() };
+  const sessions = {
+    getSessionWithUser: jest.fn(),
+    isSessionActive: jest.fn(),
+  };
   const listener = new OidcEndSessionListener(
-    userAuthService,
-    cookieService,
-    jwtService,
+    auth as unknown as UserAuthService,
+    cookies as unknown as CookieService,
+    jwt,
+    { JWT_USER_ACCESS_SECRET: secret } as never,
+    sessions as never,
   );
 
   beforeEach(() => {
     jest.clearAllMocks();
+    sessions.getSessionWithUser.mockResolvedValue({
+      user: { id: 'user-1' },
+      session: { id: 'session-1', userId: 'user-1' },
+    });
+    sessions.isSessionActive.mockReturnValue(true);
   });
 
-  function attachAndEmit(ctx: unknown): void {
-    const provider = {
-      on: jest.fn((_event: string, handler: (value: unknown) => void) => {
-        handler(ctx);
+  const token = (claims = {}, key = secret, expiresIn = 60) =>
+    jwt.sign({ sub: 'user-1', sessionId: 'session-1', role: 'user', ...claims },
+      { secret: key, expiresIn });
+
+  async function emit(raw: string | undefined, logout = 'yes', state = 'browser.x', accountId: string | null = 'user-1') {
+    const res = {};
+    listener.attach({
+      on: (_event: string, handler: (value: unknown) => void) => handler({
+        req: { cookies: { userAccessToken: raw }, ip: '127.0.0.1' },
+        res,
+        oidc: {
+          params: { logout },
+          session: { accountId, state: { state } },
+          entities: { IdTokenHint: { payload: { sub: 'user-1' } } },
+        },
       }),
-    };
-    listener.attach(provider as never);
+    } as never);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    return res;
   }
 
-  it('revokes all hosted sessions when state has all. prefix', async () => {
-    const res = { headersSent: false };
-    const clearOrder: string[] = [];
-
-    (cookieService.clearUserTokens as jest.Mock).mockImplementation(() => {
-      clearOrder.push('clear');
-    });
-    (userAuthService.logoutAllActiveSessions as jest.Mock).mockImplementation(
-      async () => {
-        await Promise.resolve();
-        clearOrder.push('revoke');
-      },
-    );
-
-    attachAndEmit({
-      ip: '127.0.0.1',
-      req: { cookies: {}, ip: '127.0.0.1', query: { state: 'all.uuid' } },
-      res,
-      oidc: {
-        params: { state: 'all.uuid' },
-        entities: {
-          IdTokenHint: { payload: { sub: 'user-uuid' } },
-        },
-      },
-    });
-
-    expect(cookieService.clearUserTokens).toHaveBeenCalledWith(res);
-    expect(clearOrder).toEqual(['clear']);
-
-    await Promise.resolve();
-
-    expect(userAuthService.logoutAllActiveSessions).toHaveBeenCalledWith(
-      'user-uuid',
-      '127.0.0.1',
-    );
-    expect(userAuthService.logout).not.toHaveBeenCalled();
-    expect(clearOrder).toEqual(['clear', 'revoke']);
+  it('revokes only the verified current session by default', async () => {
+    const res = await emit(token());
+    expect(cookies.clearUserTokens).toHaveBeenCalledWith(res);
+    expect(auth.logout).toHaveBeenCalledWith('session-1', 'user-1', '127.0.0.1');
+    expect(auth.logoutAllActiveSessions).not.toHaveBeenCalled();
   });
 
-  it('revokes only the current hosted session for this-browser logout', async () => {
-    (jwtService.decode as jest.Mock).mockReturnValue({
-      sub: 'cookie-user',
-      sessionId: 'session-1',
-    });
-
-    attachAndEmit({
-      req: {
-        cookies: { userAccessToken: 'jwt-token' },
-        ip: '10.0.0.1',
-        query: { state: 'browser.xyz' },
-      },
-      res: {},
-      oidc: { params: { state: 'browser.xyz' } },
-    });
-
-    expect(cookieService.clearUserTokens).toHaveBeenCalled();
-    await Promise.resolve();
-
-    expect(userAuthService.logout).toHaveBeenCalledWith(
-      'session-1',
-      'cookie-user',
-      '10.0.0.1',
-    );
-    expect(userAuthService.logoutAllActiveSessions).not.toHaveBeenCalled();
+  it('requires explicit all-device confirmation in addition to RP state', async () => {
+    await emit(token(), 'yes', 'all.x');
+    expect(auth.logout).toHaveBeenCalled();
+    expect(auth.logoutAllActiveSessions).not.toHaveBeenCalled();
+    await emit(token(), 'all', 'all.x');
+    expect(auth.logoutAllActiveSessions).toHaveBeenCalledWith('user-1', '127.0.0.1');
   });
 
-  it('does not revoke all devices when state is missing', async () => {
-    (jwtService.decode as jest.Mock).mockReturnValue({
-      sub: 'cookie-user',
-      sessionId: 'session-1',
-    });
-
-    attachAndEmit({
-      req: {
-        cookies: { userAccessToken: 'jwt-token' },
-        ip: '10.0.0.1',
-      },
-      res: {},
-      oidc: {},
-    });
-
-    await Promise.resolve();
-
-    expect(userAuthService.logout).toHaveBeenCalledWith(
-      'session-1',
-      'cookie-user',
-      '10.0.0.1',
-    );
-    expect(userAuthService.logoutAllActiveSessions).not.toHaveBeenCalled();
+  it.each([
+    ['missing', () => undefined],
+    ['forged', () => token({}, 'incorrect-secret')],
+    ['expired', () => token({}, secret, -10)],
+    ['wrong role', () => token({ role: 'admin' })],
+    ['mismatched subject', () => token({ sub: 'other-user' })],
+  ] as const)('rejects %s hosted credentials', async (_name, makeToken) => {
+    await emit(makeToken(), 'all', 'all.x');
+    expect(cookies.clearUserTokens).toHaveBeenCalled();
+    expect(sessions.getSessionWithUser).not.toHaveBeenCalled();
+    expect(auth.logout).not.toHaveBeenCalled();
+    expect(auth.logoutAllActiveSessions).not.toHaveBeenCalled();
   });
 
-  it('clears cookies even when no account id can be resolved', async () => {
-    attachAndEmit({
-      req: { cookies: {}, ip: '127.0.0.1' },
-      res: {},
-      oidc: {},
+  it('does not authorize hosted revocation using only an RP token hint', async () => {
+    await emit(token(), 'all', 'all.x', null);
+    expect(auth.logoutAllActiveSessions).not.toHaveBeenCalled();
+    expect(auth.logout).not.toHaveBeenCalled();
+  });
+
+  it('rejects foreign and inactive stored sessions', async () => {
+    sessions.getSessionWithUser.mockResolvedValueOnce({
+      user: { id: 'other-user' },
+      session: { id: 'session-1', userId: 'other-user' },
     });
+    await emit(token(), 'all', 'all.x');
+    sessions.isSessionActive.mockReturnValue(false);
+    await emit(token(), 'all', 'all.x');
+    expect(auth.logoutAllActiveSessions).not.toHaveBeenCalled();
+    expect(auth.logout).not.toHaveBeenCalled();
+  });
 
-    expect(cookieService.clearUserTokens).toHaveBeenCalled();
-
-    await Promise.resolve();
-
-    expect(userAuthService.logoutAllActiveSessions).not.toHaveBeenCalled();
-    expect(userAuthService.logout).not.toHaveBeenCalled();
+  it('does not clear hosted cookies or revoke on RP-only logout', async () => {
+    await emit(token(), '');
+    expect(cookies.clearUserTokens).not.toHaveBeenCalled();
+    expect(auth.logout).not.toHaveBeenCalled();
   });
 });
