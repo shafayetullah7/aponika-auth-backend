@@ -1,4 +1,5 @@
 import { Pool } from 'pg';
+import { JwtService } from '@nestjs/jwt';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import * as schema from '@/_db/drizzle/schema';
@@ -6,6 +7,9 @@ import { OidcProviderStorageRepository } from '../../provider/oidc-provider-stor
 import { OidcClientRegistry } from '../../client/oidc-client.registry';
 import { OIDC_ROUTE_PATHS } from '../../provider/oidc-routes.constants';
 import {
+  AUTHENTICATED_TEST_USER,
+  POST_LOGOUT_URI,
+  completeRpInitiatedLogout,
   closeOidcTestServer,
   createAuthenticatedSessionBridge,
   createOidcTestServer,
@@ -80,7 +84,7 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     expect(token).toBeTruthy();
     const row = await stores[0].get('RefreshToken:' + token) as { grantId: string };
     expect(row.grantId).toBeTruthy();
-    return { token, grantId: row.grantId };
+    return { token, grantId: row.grantId, idToken: response.body.id_token as string };
   }
 
   async function assertRetired(grantId: string) {
@@ -141,6 +145,43 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
       clearTimeout(timer);
       release();
     }
+  }, 30000);
+
+  it('retires existing OAuth grant families on verified all-device logout across instances', async () => {
+    const registry = new OidcClientRegistry({} as never);
+    seedByteForgeWebClient(registry);
+    const appEnv = createTestAppEnv({ OIDC_STORAGE_BACKEND: 'postgres' });
+    const logoutAllActiveSessions = jest.fn().mockResolvedValue(undefined);
+    const logoutServer = await createOidcTestServer({
+      registry,
+      sessionBridge: createAuthenticatedSessionBridge(),
+      appEnv,
+      storageRepository: stores[0],
+      endSession: {
+        hostedAccessToken: new JwtService({}).sign({
+          sub: AUTHENTICATED_TEST_USER.user.id,
+          sessionId: AUTHENTICATED_TEST_USER.session.id,
+          role: 'user',
+        }, { secret: appEnv.JWT_USER_ACCESS_SECRET, expiresIn: 60 }),
+        userAuthService: { logoutAllActiveSessions, logout: jest.fn() },
+        cookieService: { clearUserTokens: jest.fn() } as never,
+      },
+    });
+    servers.push(logoutServer);
+    const current = await authorize(logoutServer);
+    const other = await authorize(servers[1]);
+    expect(current.grantId).not.toBe(other.grantId);
+
+    await completeRpInitiatedLogout(logoutServer.agent, {
+      id_token_hint: current.idToken,
+      post_logout_redirect_uri: POST_LOGOUT_URI,
+      state: 'all.cross-instance',
+    }, 'all');
+
+    expect(logoutAllActiveSessions).toHaveBeenCalledWith(AUTHENTICATED_TEST_USER.user.id, expect.any(String));
+    await assertRetired(other.grantId);
+    await exchangeRefreshToken(servers[1].agent, other.token).expect(400);
+    await exchangeRefreshToken(servers[0].agent, current.token).expect(400);
   }, 30000);
 
   it('rejects refresh racing with explicit HTTP revocation and preserves another grant', async () => {

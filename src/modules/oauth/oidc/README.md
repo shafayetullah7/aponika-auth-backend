@@ -108,11 +108,15 @@ Third-party clients redirect to `/consent` on the auth frontend; `trusted_first_
 | File | Role |
 |------|------|
 | `logout/oidc-logout-ui.service.ts` | RP-initiated logout UI (auto-submit confirm) |
-| `logout/oidc-end-session.listener.ts` | `end_session.success` → clear hosted cookies; `state=all.*` revokes every F16 session, otherwise this hosted session only |
+| `logout/oidc-end-session.listener.ts` | `end_session.success` → clear hosted cookies; verified hosted credentials plus explicit all-device confirmation retire existing PostgreSQL provider grants and sessions, then revoke active F16 sessions |
 
 `GET/POST /session/end` for RP-initiated logout; `post_logout_redirect_uri` must be registered per client.
 
-The confirm page auto-submits with `form.submit()`. That does **not** include button values, so `logoutSource` injects a hidden `logout=yes` field. Without it, oidc-provider keeps the SSO session and the next authorize is silent.
+For browser-only logout, the listener revokes the verified hosted session only; other devices are not explicitly revoked. For all-device logout, a verified matching hosted session and explicit confirmation are both required. The PostgreSQL adapter retires existing account-owned grants and provider sessions under its mutation lock, including revocation markers that reject stale writes to retired IDs. Cookies are cleared only after the hosted work completes successfully. Remembered consent is not erased. The in-memory test backend does not provide distributed account revocation.
+
+Limits: provider logout and hosted revocation are not yet one atomic transaction; a failure may leave partial logout state. Retired grant IDs cannot be reused, but fresh authorization concurrently creating new IDs is not covered by the account scan. Self-contained JWTs validated offline may remain valid until their expiration. Revocation marker cleanup requires a separate retention policy.
+
+The browser-only confirm page auto-submits with `form.submit()`. That does **not** include button values, so `logoutSource` injects a hidden `logout=yes` field. Without it, oidc-provider keeps the SSO session and the next authorize is silent.
 
 ## Boot requirements
 
