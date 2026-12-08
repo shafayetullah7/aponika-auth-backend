@@ -1,4 +1,5 @@
 import { PasswordResetAttemptRepository } from '@/modules/password-reset/password-reset-attempt.repository';
+import { AdminSessionRepository } from '@/modules/session/admin-session.repository';
 import { UserSessionRepository } from '@/modules/session/user-session.repository';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
@@ -60,6 +61,16 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
   });
 
   beforeAll(async () => {
+    await firstPool.query(`
+      CREATE TABLE admin_sessions (
+        id uuid PRIMARY KEY, admin_id uuid NOT NULL,
+        device_info jsonb NOT NULL DEFAULT '{}', ip inet,
+        refresh_token_hash varchar(255) NOT NULL,
+        revoked_at timestamptz, expires_at timestamptz NOT NULL,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
     await firstPool.query(`
       CREATE TABLE password_reset_attempts (
         id uuid PRIMARY KEY, email varchar(255) NOT NULL UNIQUE,
@@ -175,6 +186,32 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     const stored = await secondSessions.findById(id);
     expect(stored?.revokedAt).not.toBeNull();
     expect(stored?.refreshTokenHash).toBe(winner.refreshTokenHash);
+  });
+
+  it('allows one admin hash rotation across connections and rejects expired or revoked sessions', async () => {
+    const owner = randomUUID();
+    const id = randomUUID();
+    await firstPool.query(
+      "INSERT INTO admin_sessions(id, admin_id, refresh_token_hash, expires_at) VALUES ($1, $2, 'original', now() + interval '1 hour')",
+      [id, owner],
+    );
+    const a = new AdminSessionRepository(new DrizzleService(firstDb));
+    const b = new AdminSessionRepository(new DrizzleService(drizzle(secondPool, { schema })));
+    expect(await a.rotateRefreshHash(id, randomUUID(), 'original', 'foreign')).toBeNull();
+    const results = await Promise.all([
+      a.rotateRefreshHash(id, owner, 'original', 'first'),
+      b.rotateRefreshHash(id, owner, 'original', 'second'),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const winner = results.find(Boolean)!;
+    await b.revoke(id);
+    expect(await a.rotateRefreshHash(id, owner, winner.refreshTokenHash, 'late')).toBeNull();
+    const expired = randomUUID();
+    await firstPool.query(
+      "INSERT INTO admin_sessions(id, admin_id, refresh_token_hash, expires_at) VALUES ($1, $2, 'original', now() - interval '1 second')",
+      [expired, owner],
+    );
+    expect(await b.rotateRefreshHash(expired, owner, 'original', 'late')).toBeNull();
   });
 
   it('isolates browser logout and retires only the selected account across connections', async () => {

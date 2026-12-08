@@ -41,6 +41,7 @@ function createService(
     isProduction: overrides.isProduction ?? false,
     SESSION_MAX_AGE: 86_400_000,
     JWT_USER_ACCESS_EXP: '15m',
+    JWT_ADMIN_ACCESS_EXP: '15m',
   };
   return new CookieService(appEnv as unknown as AppEnvService);
 }
@@ -94,5 +95,26 @@ describe('CookieService user set/clear parity', () => {
     expect(setOpts.domain).toBeUndefined();
     expect(clearOpts.domain).toBeUndefined();
     expect(identitySlice(clearOpts)).toEqual(identitySlice(setOpts));
+  });
+  it('uses secure HttpOnly credentials in production and clears without maxAge', () => {
+    const service = createService({ COOKIE_DOMAIN: 'auth.example.test', isProduction: true });
+    const { res, cookieCalls, clearCalls } = createMockRes();
+    service.setUserAccessToken(res, 'access');
+    service.setUserRefreshToken(res, 'refresh');
+    service.setUserXsrfToken(res, 'xsrf');
+    service.setAdminAccessToken(res, 'access');
+    service.setAdminRefreshToken(res, 'refresh');
+    service.setAdminXsrfToken(res, 'xsrf');
+    service.clearUserTokens(res);
+    service.clearAdminTokens(res);
+    expect(cookieCalls).toHaveLength(6);
+    for (const [name, , options] of cookieCalls) {
+      expect(options.secure).toBe(true);
+      expect(options.httpOnly).toBe(!name.includes('xsrf'));
+      expect(options.sameSite).toBe('lax');
+      const clear = findClear(clearCalls, name)!;
+      expect(identitySlice(clear)).toEqual(identitySlice(options));
+      expect(clear.maxAge).toBeUndefined();
+    }
   });
 });

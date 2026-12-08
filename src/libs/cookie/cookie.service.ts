@@ -47,22 +47,9 @@ export class CookieService {
   }
 
   clearAdminTokens(res: Response): void {
-    const accessOptions = {
-      ...this.getAdminCookieOptions(true),
-      maxAge: parseDurationMs(this.appEnv.JWT_ADMIN_ACCESS_EXP),
-    };
-    const sessionOptions = {
-      ...this.getAdminCookieOptions(true),
-      maxAge: this.appEnv.SESSION_MAX_AGE,
-    };
-    const xsrfOptions = {
-      ...this.getAdminCookieOptions(false),
-      maxAge: this.appEnv.SESSION_MAX_AGE,
-    };
-
-    res.clearCookie('adminAccessToken', accessOptions);
-    res.clearCookie('adminRefreshToken', sessionOptions);
-    res.clearCookie('xsrf-token', xsrfOptions);
+    res.clearCookie('adminAccessToken', this.getAdminCookieOptions(true));
+    res.clearCookie('adminRefreshToken', this.getAdminCookieOptions(true));
+    res.clearCookie('xsrf-token', this.getAdminCookieOptions(false));
   }
 
   private getUserCookieOptions(httpOnly: boolean): CookieOptions {
@@ -99,21 +86,8 @@ export class CookieService {
   }
 
   clearUserTokens(res: Response): void {
-    const accessOptions = {
-      ...this.getUserCookieOptions(true),
-      maxAge: parseDurationMs(this.appEnv.JWT_USER_ACCESS_EXP),
-    };
-    const sessionOptions = {
-      ...this.getUserCookieOptions(true),
-      maxAge: this.appEnv.SESSION_MAX_AGE,
-    };
-    const xsrfOptions = {
-      ...this.getUserCookieOptions(false),
-      maxAge: this.appEnv.SESSION_MAX_AGE,
-    };
-
-    res.clearCookie('userAccessToken', accessOptions);
-    res.clearCookie('userRefreshToken', sessionOptions);
-    res.clearCookie('user-xsrf-token', xsrfOptions);
+    res.clearCookie('userAccessToken', this.getUserCookieOptions(true));
+    res.clearCookie('userRefreshToken', this.getUserCookieOptions(true));
+    res.clearCookie('user-xsrf-token', this.getUserCookieOptions(false));
   }
 }

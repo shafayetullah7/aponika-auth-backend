@@ -34,3 +34,13 @@ done
 curl --silent --fail --max-time 5 http://localhost:3010/jwks > /dev/null
 code="$(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' --request POST http://localhost:3010/api/v1/oauth/token/status)"
 [[ "$code" == 401 ]]
+
+# A cookie alone is not authority to rotate credentials. Both real mounted
+# refresh routes must reject missing CSRF headers before token verification.
+for pair in "auth userRefreshToken user-xsrf-token" "admin/auth adminRefreshToken xsrf-token"; do
+  read -r route refresh xsrf <<< "$pair"
+  code="$(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' --request POST --cookie "$refresh=invalid;$xsrf=nonce" "http://localhost:3010/api/v1/$route/refresh")"
+  [[ "$code" == 403 ]]
+  code="$(curl --silent --max-time 5 --output /dev/null --write-out '%{http_code}' --request POST --cookie "$refresh=invalid;$xsrf=nonce" --header 'X-XSRF-TOKEN: nonce' "http://localhost:3010/api/v1/$route/refresh")"
+  [[ "$code" == 401 ]]
+done

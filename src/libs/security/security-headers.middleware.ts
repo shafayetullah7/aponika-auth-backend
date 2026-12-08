@@ -4,7 +4,11 @@ import { AppEnvService } from '@/libs/config/app-env.service';
 export function applySecurityHeaders(
   appEnv: AppEnvService,
 ): (req: Request, res: Response, next: NextFunction) => void {
-  return (_req, res, next) => {
+  return (req, res, next) => {
+    // Hosted identity and operator data must not be cached by shared intermediaries.
+    if (/^\/api\/v1\/(auth|admin|account|oauth|password-reset)(?:\/|$)/.test(req.path)) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');

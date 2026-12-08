@@ -33,3 +33,9 @@ A session is active only when it is unrevoked and its absolute expiry is in the 
 
 - `AdminSessionRepository` / `AdminSessionService`
 - `UserSessionRepository` / `UserSessionService`
+
+## Browser and deployment contract
+
+Both Aponika frontends isolate SSR refresh by incoming request and credential snapshot. Browser requests coalesce within a tab and, when Web Locks are available on the same origin, recheck the session under a shared lock before refreshing. Separate SSR requests, different origins, and browsers without Web Locks are not covered by that browser lock. PostgreSQL compare-and-swap remains authoritative: a stale refresh is never accepted, even if this means one competing request needs retry or reauthentication.
+
+Deploy matching frontend and issuer versions together: protected REST endpoints no longer refresh implicitly. Explicit refresh requires the role-specific XSRF header. Existing sessions without the matching XSRF cookie must sign in again. Production cookies use Secure, HttpOnly credentials and SameSite=Lax; configure a host-only cookie where compatible with routing, or the narrowest fully trusted shared domain for SSR. Never share that domain with untrusted tenant applications. HTTPS and trusted reverse proxies are required. API identity responses must not be cached.
