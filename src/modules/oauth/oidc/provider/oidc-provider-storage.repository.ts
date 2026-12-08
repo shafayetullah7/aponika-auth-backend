@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import { oidcProviderStorageTable } from '@/_db/drizzle/schema/oauth';
 import {
@@ -53,23 +53,29 @@ export class OidcProviderStorageRepository {
       .where(eq(oidcProviderStorageTable.storageKey, storageKey));
   }
 
-  async replacePayload(storageKey: string, value: unknown): Promise<void> {
-    const entry = await this.getEntry(storageKey, { includeExpired: true });
-    if (!entry) {
-      return;
-    }
-
-    await this.drizzleService.client
+  // PostgreSQL rechecks the WHERE predicate after a competing row update.
+  // The winning consumer preserves the original TTL and all other claims.
+  async consume(storageKey: string, consumedAt: number): Promise<boolean> {
+    const [row] = await this.drizzleService.client
       .update(oidcProviderStorageTable)
       .set({
-        payload: serializeOidcStorageValue(value),
+        payload: sql`jsonb_set(${oidcProviderStorageTable.payload}, '{consumed}', to_jsonb(${consumedAt}::bigint), true)`,
       })
-      .where(eq(oidcProviderStorageTable.storageKey, storageKey));
+      .where(
+        and(
+          eq(oidcProviderStorageTable.storageKey, storageKey),
+          sql`(${oidcProviderStorageTable.expiresAt} IS NULL OR ${oidcProviderStorageTable.expiresAt} > clock_timestamp())`,
+          sql`jsonb_typeof(${oidcProviderStorageTable.payload}) = 'object'`,
+          sql`NOT (${oidcProviderStorageTable.payload} ? 'consumed')`,
+        ),
+      )
+      .returning({ storageKey: oidcProviderStorageTable.storageKey });
+
+    return row !== undefined;
   }
 
   private async getEntry(
     storageKey: string,
-    options: { includeExpired?: boolean } = {},
   ): Promise<StorageEntry | undefined> {
     const [row] = await this.drizzleService.client
       .select()
@@ -82,11 +88,17 @@ export class OidcProviderStorageRepository {
     }
 
     if (
-      !options.includeExpired
-      && row.expiresAt
-      && row.expiresAt.getTime() <= Date.now()
+      row.expiresAt && row.expiresAt.getTime() <= Date.now()
     ) {
-      await this.delete(storageKey);
+      // Do not delete a newer replacement written after the initial read.
+      await this.drizzleService.client
+        .delete(oidcProviderStorageTable)
+        .where(
+          and(
+            eq(oidcProviderStorageTable.storageKey, storageKey),
+            sql`${oidcProviderStorageTable.expiresAt} <= clock_timestamp()`,
+          ),
+        );
       return undefined;
     }
 

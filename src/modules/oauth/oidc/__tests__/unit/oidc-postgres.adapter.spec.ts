@@ -58,17 +58,23 @@ describe('OidcPostgresAdapter', () => {
       delete: jest.fn(async (key: string) => {
         rows.delete(key);
       }),
-      replacePayload: jest.fn(async (key: string, value: unknown) => {
+      consume: jest.fn(async (key: string, consumedAt: number) => {
         const row = rows.get(key);
-        if (!row) {
-          return;
+        if (
+          !row ||
+          (row.expiresAt && row.expiresAt.getTime() <= Date.now()) ||
+          !row.payload ||
+          typeof row.payload !== 'object' ||
+          Object.hasOwn(row.payload, 'consumed')
+        ) {
+          return false;
         }
-
-        row.payload = serializeOidcStorageValue(value);
+        row.payload = { ...row.payload, consumed: consumedAt };
+        return true;
       }),
     } satisfies Pick<
       OidcProviderStorageRepository,
-      'get' | 'set' | 'delete' | 'replacePayload'
+      'get' | 'set' | 'delete' | 'consume'
     >;
 
     return { repository, rows };
@@ -93,6 +99,20 @@ describe('OidcPostgresAdapter', () => {
       prompt: { name: 'login' },
       params: { client_id: 'byte-forge-web' },
     });
+  });
+
+  it('rejects duplicate and missing consumption', async () => {
+    const { repository } = createRepositoryMock();
+    const adapter = new OidcPostgresAdapter('RefreshToken', repository as never);
+    await adapter.upsert('token-1', { grantId: 'grant-1' }, 3600);
+    await adapter.consume('token-1');
+    const consumed = await adapter.find('token-1');
+    expect(consumed).toMatchObject({ consumed: expect.any(Number) });
+    await expect(adapter.consume('token-1')).rejects.toThrow(
+      'already consumed',
+    );
+    await expect(adapter.consume('missing')).rejects.toThrow('missing');
+    expect(await adapter.find('token-1')).toEqual(consumed);
   });
 
   it('indexes session uid lookups', async () => {

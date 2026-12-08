@@ -142,14 +142,11 @@ export class OidcPostgresAdapter {
   }
 
   async consume(id: string): Promise<void> {
-    const key = this.key(id);
-    const payload = await this.store.get(key);
-    if (!payload || typeof payload !== 'object') {
-      return;
+    if (!(await this.store.consume(this.key(id), epochTime()))) {
+      // Returning normally would allow oidc-provider to continue issuing tokens.
+      // Do not include the storage key or token identifier in the error.
+      throw new Error('OIDC model missing, expired or already consumed');
     }
-
-    (payload as Record<string, unknown>).consumed = epochTime();
-    await this.store.replacePayload(key, payload);
   }
 
   async find(id: string): Promise<unknown> {
