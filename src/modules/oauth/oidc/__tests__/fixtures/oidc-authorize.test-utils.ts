@@ -423,6 +423,7 @@ export async function createOidcTestServer(
         }),
         isSessionActive: jest.fn().mockReturnValue(true),
       } as never,
+      options.storageRepository ?? ({} as never),
     );
     endSessionListener.attach(provider);
     endSession = {

@@ -78,6 +78,34 @@ describe('OidcInteractionService denyConsent', () => {
 });
 
 describe('OidcInteractionService resume', () => {
+  it('does not approve trusted-client consent for another account', async () => {
+    const appEnv = {
+      OIDC_ISSUER: 'http://localhost:3010',
+      AUTH_FRONTEND_URL: 'http://localhost:3011',
+    } as AppEnvService;
+    const clientRepo = { findByClientId: jest.fn() };
+    const service = new OidcInteractionService(
+      appEnv,
+      { resolveAuthenticatedUser: jest.fn().mockResolvedValue({ user: { id: 'user-1' } }) } as never,
+      clientRepo as never,
+      {} as never,
+      new OidcHostedErrorService(appEnv),
+    );
+    const provider = {
+      interactionDetails: jest.fn().mockResolvedValue({
+        prompt: { name: 'consent' },
+        session: { accountId: 'other-user' },
+        params: { client_id: 'trusted-client' },
+      }),
+      interactionFinished: jest.fn(),
+    };
+    const { res } = createCapturingInteractionResponse();
+    await service.resume(createInteractionRequest('interaction-uid', 'session=test'), res, provider as never);
+    expect(res.statusCode).toBe(303);
+    expect(clientRepo.findByClientId).not.toHaveBeenCalled();
+    expect(provider.interactionFinished).not.toHaveBeenCalled();
+  });
+
   it('redirects to hosted error when interaction session is missing', async () => {
     const appEnv = {
       OIDC_ISSUER: 'http://localhost:3010',

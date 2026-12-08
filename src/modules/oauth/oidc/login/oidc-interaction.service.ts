@@ -168,6 +168,7 @@ export class OidcInteractionService {
       }
 
       if (details.prompt.name === 'consent') {
+        this.assertConsentPromptForUser(details, auth.user.id);
         const client = await this.oauthClientRepository.findByClientId(
           details.params.client_id,
         );

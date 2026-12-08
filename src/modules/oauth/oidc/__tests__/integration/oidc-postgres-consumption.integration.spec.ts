@@ -7,7 +7,7 @@ import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import * as schema from '@/_db/drizzle/schema';
 import { oidcProviderStorageTable } from '@/_db/drizzle/schema/oauth';
 import { OidcProviderStorageRepository } from '../../provider/oidc-provider-storage.repository';
-import { OidcPostgresAdapter } from '../../provider/oidc-postgres.adapter';
+import { OidcPostgresAdapter, revokeOidcAccount } from '../../provider/oidc-postgres.adapter';
 
 const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
 
@@ -164,6 +164,43 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     const stored = await secondSessions.findById(id);
     expect(stored?.revokedAt).not.toBeNull();
     expect(stored?.refreshTokenHash).toBe(winner.refreshTokenHash);
+  });
+
+  it('isolates browser logout and retires only the selected account across connections', async () => {
+    const owner = randomUUID();
+    const other = randomUUID();
+    const grant = new OidcPostgresAdapter('Grant', first);
+    const token = new OidcPostgresAdapter('RefreshToken', second);
+    const session = new OidcPostgresAdapter('Session', first);
+    const browserA = randomUUID();
+    const browserB = randomUUID();
+    const foreignBrowser = randomUUID();
+    const grantA = randomUUID();
+    const grantB = randomUUID();
+    const foreignGrant = randomUUID();
+    for (const [id, accountId] of [[grantA, owner], [grantB, owner], [foreignGrant, other]]) {
+      await grant.upsert(id, { accountId }, 3600);
+      await token.upsert(id, { accountId, grantId: id }, 3600);
+    }
+    for (const [id, accountId] of [[browserA, owner], [browserB, owner], [foreignBrowser, other]]) {
+      await session.upsert(id, { accountId, uid: id }, 3600);
+    }
+    await session.destroy(browserA);
+    expect(await session.find(browserB)).toBeDefined();
+    expect(await token.find(grantB)).toBeDefined();
+
+    await revokeOidcAccount(second, owner);
+    for (const id of [grantA, grantB]) {
+      expect(await token.find(id)).toBeUndefined();
+      expect(await grant.find(id)).toBeUndefined();
+      await expect(token.upsert(randomUUID(), { grantId: id }, 3600)).rejects.toThrow('revoked');
+    }
+    expect(await session.findByUid(browserB)).toBeUndefined();
+    await expect(session.upsert(browserB, { accountId: owner, uid: browserB }, 3600)).rejects.toThrow('revoked');
+    expect(await session.find(foreignBrowser)).toBeDefined();
+    expect(await token.find(foreignGrant)).toBeDefined();
+    await revokeOidcAccount(first, owner);
+    expect(await token.find(foreignGrant)).toBeDefined();
   });
 
   it('rejects expired, absent and non-object records without creating rows', async () => {

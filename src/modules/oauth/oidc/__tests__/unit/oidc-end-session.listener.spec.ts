@@ -83,12 +83,14 @@ describe('OidcEndSessionListener', () => {
     getSessionWithUser: jest.fn(),
     isSessionActive: jest.fn(),
   };
+  const storage = { withMutation: jest.fn() };
   const listener = new OidcEndSessionListener(
     auth as unknown as UserAuthService,
     cookies as unknown as CookieService,
     jwt,
-    { JWT_USER_ACCESS_SECRET: secret } as never,
+    { JWT_USER_ACCESS_SECRET: secret, NODE_ENV: 'test' } as never,
     sessions as never,
+    storage as never,
   );
 
   beforeEach(() => {
@@ -167,6 +169,12 @@ describe('OidcEndSessionListener', () => {
     await emit(token(), 'all', 'all.x');
     expect(auth.logoutAllActiveSessions).not.toHaveBeenCalled();
     expect(auth.logout).not.toHaveBeenCalled();
+  });
+
+  it('retains hosted credentials when revocation fails', async () => {
+    auth.logout.mockRejectedValueOnce(new Error('database unavailable'));
+    await emit(token());
+    expect(cookies.clearUserTokens).not.toHaveBeenCalled();
   });
 
   it('does not clear hosted cookies or revoke on RP-only logout', async () => {

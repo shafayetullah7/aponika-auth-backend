@@ -17,6 +17,40 @@ function revokedGrantKeyFor(id: string): string {
   return `revokedGrant:${id}`;
 }
 
+function revokedSessionKeyFor(id: string): string {
+  return `revokedSession:${id}`;
+}
+
+export async function revokeOidcAccount(
+  repository: OidcProviderStorageRepository,
+  accountId: string,
+): Promise<void> {
+  await repository.withMutation(async (store) => {
+    const grants = new Set<string>();
+    const sessions: { id: string; payload: Record<string, unknown> }[] = [];
+    for (const row of await store.findAccountModels(accountId)) {
+      const separator = row.storageKey.indexOf(':');
+      const model = row.storageKey.slice(0, separator);
+      const id = row.storageKey.slice(separator + 1);
+      const payload = row.payload as Record<string, unknown>;
+      if (model === 'Grant') grants.add(id);
+      if (grantable.has(model) && typeof payload.grantId === 'string') {
+        grants.add(payload.grantId);
+      }
+      if (model === 'Session') sessions.push({ id, payload });
+    }
+    for (const id of grants) {
+      await revokeGrant(store, id);
+      await store.delete(`Grant:${id}`);
+    }
+    for (const { id, payload } of sessions) {
+      await store.set(revokedSessionKeyFor(id), true);
+      await store.delete(`Session:${id}`);
+      await removeSecondaryIndexes(store, id, payload);
+    }
+  });
+}
+
 function sessionUidKeyFor(id: string): string {
   return `sessionUid:${id}`;
 }
@@ -205,6 +239,9 @@ export class OidcPostgresAdapter {
   }
 
   async find(id: string): Promise<unknown> {
+    if (this.model === 'Session' && await this.store.get(revokedSessionKeyFor(id))) {
+      return undefined;
+    }
     const payload = await this.store.get(this.key(id));
     const grantId = this.model === 'Grant' ? id :
       grantable.has(this.model) && payload && typeof payload === 'object'
@@ -243,6 +280,9 @@ export class OidcPostgresAdapter {
     await this.store.withMutation(async (store) => {
       const key = this.key(id);
       const maxAge = storageOptions(expiresIn, this.clockTolerance);
+      if (this.model === 'Session' && await store.get(revokedSessionKeyFor(id))) {
+        throw new Error('OIDC session has been revoked');
+      }
       const grantId = this.model === 'Grant' ? id : payload.grantId;
       if ((this.model === 'Grant' || grantable.has(this.model)) &&
           typeof grantId === 'string' &&

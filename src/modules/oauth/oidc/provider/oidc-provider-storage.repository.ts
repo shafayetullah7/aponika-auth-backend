@@ -15,7 +15,7 @@ type StorageEntry = {
 
 export type OidcStorageMutation = Pick<
   OidcProviderStorageRepository,
-  'get' | 'set' | 'delete' | 'consume' | 'findGrantKeys'
+  'get' | 'set' | 'delete' | 'consume' | 'findGrantKeys' | 'findAccountModels'
 >;
 
 @Injectable()
@@ -35,8 +35,16 @@ export class OidcProviderStorageRepository {
         delete: (key) => this.delete(key, tx),
         consume: (key, time) => this.consume(key, time, tx),
         findGrantKeys: (id, models) => this.findGrantKeys(id, models, tx),
+        findAccountModels: (id) => this.findAccountModels(id, tx),
       });
     });
+  }
+
+  async findAccountModels(accountId: string, tx?: DrizzleTx) {
+    return this.drizzleService.getExecutor(tx)
+      .select({ storageKey: oidcProviderStorageTable.storageKey, payload: oidcProviderStorageTable.payload })
+      .from(oidcProviderStorageTable)
+      .where(sql`${oidcProviderStorageTable.payload}->>'accountId' = ${accountId}`);
   }
 
   async findGrantKeys(

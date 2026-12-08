@@ -6,6 +6,8 @@ import { verifyPassword } from '@/libs/crypto/password';
 import { CookieService } from '@/libs/cookie/cookie.service';
 import { UserAuthService } from '@/modules/user-auth/user-auth.service';
 import { UserSessionService } from '@/modules/session/user-session.service';
+import { OidcProviderStorageRepository } from '../provider/oidc-provider-storage.repository';
+import { revokeOidcAccount } from '../provider/oidc-postgres.adapter';
 import type { OidcProviderInstance } from '../provider/oidc-provider.factory';
 import {
   isAllDevicesLogoutState,
@@ -32,6 +34,7 @@ export class OidcEndSessionListener {
     private readonly jwtService: JwtService,
     private readonly appEnv: AppEnvService,
     private readonly userSessionService: UserSessionService,
+    private readonly storageRepository: OidcProviderStorageRepository,
   ) {}
 
   attach(provider: OidcProviderInstance): void {
@@ -73,8 +76,10 @@ export class OidcEndSessionListener {
     const accountId = ctx.oidc?.session?.accountId;
     const params = ctx.oidc?.params as { logout?: string } | undefined;
     if (params?.logout !== 'yes' && params?.logout !== 'all') return true;
-    this.cookieService.clearUserTokens(res);
-    if (!accountId) return true;
+    if (!accountId) {
+      this.cookieService.clearUserTokens(res);
+      return true;
+    }
 
     const all = params.logout === 'all' &&
       isAllDevicesLogoutState(readEndSessionLogoutState(ctx));
@@ -96,8 +101,9 @@ export class OidcEndSessionListener {
           }
         }
       }
-      if (!hosted) return true;
-      return await this.revokeHostedSession(hosted, all, req.ip ?? ctx.ip ?? null);
+      const completed = !hosted || await this.revokeHostedSession(hosted, all, req.ip ?? ctx.ip ?? null);
+      if (completed) this.cookieService.clearUserTokens(res);
+      return completed;
     } catch {
       this.logger.warn('Failed to complete verified hosted logout');
       return false;
@@ -147,6 +153,15 @@ export class OidcEndSessionListener {
       ) return true;
 
       if (all) {
+        // Retire provider grants before invalidating the hosted credentials.
+        // Memory storage is an isolated test backend, not an account-wide store.
+        const backend = this.appEnv.OIDC_STORAGE_BACKEND ??
+          (this.appEnv.NODE_ENV === 'test' ? 'memory' : 'postgres');
+        if (backend === 'postgres') {
+          await revokeOidcAccount(this.storageRepository, hosted.sub);
+        } else if (this.appEnv.NODE_ENV !== 'test') {
+          throw new Error('Account-wide logout requires PostgreSQL OIDC storage');
+        }
         await this.userAuthService.logoutAllActiveSessions(hosted.sub, ip);
       } else {
         await this.userAuthService.logout(hosted.sessionId, hosted.sub, ip);
