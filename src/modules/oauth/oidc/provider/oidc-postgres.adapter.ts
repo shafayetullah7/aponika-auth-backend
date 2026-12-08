@@ -1,3 +1,4 @@
+import type { DrizzleTx } from '@/_db/drizzle/types';
 import type { OidcProviderStorageRepository, OidcStorageMutation } from './oidc-provider-storage.repository';
 
 const grantable = new Set([
@@ -24,8 +25,9 @@ function revokedSessionKeyFor(id: string): string {
 export async function revokeOidcAccount(
   repository: OidcProviderStorageRepository,
   accountId: string,
+  completeHostedLogout?: (tx: DrizzleTx) => Promise<void>,
 ): Promise<void> {
-  await repository.withMutation(async (store) => {
+  await repository.withMutation(async (store, tx) => {
     const grants = new Set<string>();
     const sessions: { id: string; payload: Record<string, unknown> }[] = [];
     for (const row of await store.findAccountModels(accountId)) {
@@ -48,6 +50,7 @@ export async function revokeOidcAccount(
       await store.delete(`Session:${id}`);
       await removeSecondaryIndexes(store, id, payload);
     }
+    await completeHostedLogout?.(tx);
   });
 }
 
@@ -239,10 +242,10 @@ export class OidcPostgresAdapter {
   }
 
   async find(id: string): Promise<unknown> {
+    const payload = await this.store.get(this.key(id));
     if (this.model === 'Session' && await this.store.get(revokedSessionKeyFor(id))) {
       return undefined;
     }
-    const payload = await this.store.get(this.key(id));
     const grantId = this.model === 'Grant' ? id :
       grantable.has(this.model) && payload && typeof payload === 'object'
         ? (payload as Record<string, unknown>).grantId : undefined;

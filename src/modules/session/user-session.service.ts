@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common';
 import { AppEnvService } from '@/libs/config/app-env.service';
 import { hashPassword } from '@/libs/crypto/password';
 import { DeviceInfo } from '@/libs/utils/parse-device-info';
+import type { DrizzleTx } from '@/_db/drizzle/types';
 import { TUserSession } from '@/_db/drizzle/schema/session/user-session.schema';
 import {
   isUserSessionActive,
@@ -76,11 +77,12 @@ export class UserSessionService {
   async revokeSessionForUser(
     sessionId: string,
     userId: string,
+    tx?: DrizzleTx,
   ): Promise<TUserSession | null> {
-    return this.userSessionRepository.revokeForUser(sessionId, userId);
+    return this.userSessionRepository.revokeForUser(sessionId, userId, tx);
   }
 
-  async revokeAllActiveByUserId(userId: string): Promise<number> {
-    return this.userSessionRepository.revokeAllActiveByUserId(userId);
+  async revokeAllActiveByUserId(userId: string, tx?: DrizzleTx): Promise<number> {
+    return this.userSessionRepository.revokeAllActiveByUserId(userId, tx);
   }
 }

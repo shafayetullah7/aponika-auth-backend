@@ -203,6 +203,40 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     expect(await token.find(foreignGrant)).toBeDefined();
   });
 
+  it('rolls back provider and hosted revocation together when completion fails', async () => {
+    const owner = randomUUID();
+    const hostedId = randomUUID();
+    const grantId = randomUUID();
+    const providerSessionId = randomUUID();
+    const sessions = new UserSessionRepository(new DrizzleService(firstDb));
+    const grant = new OidcPostgresAdapter('Grant', first);
+    const token = new OidcPostgresAdapter('RefreshToken', second);
+    const providerSession = new OidcPostgresAdapter('Session', first);
+    await firstPool.query(
+      "INSERT INTO user_sessions(id, user_id, refresh_token_hash, expires_at) VALUES ($1, $2, 'original', now() + interval '1 hour')",
+      [hostedId, owner],
+    );
+    await grant.upsert(grantId, { accountId: owner }, 3600);
+    await token.upsert(grantId, { accountId: owner, grantId }, 3600);
+    await providerSession.upsert(providerSessionId, { accountId: owner, uid: providerSessionId }, 3600);
+
+    await expect(revokeOidcAccount(first, owner, async (tx) => {
+      expect(await sessions.revokeAllActiveByUserId(owner, tx)).toBe(1);
+      throw new Error('audit failed');
+    })).rejects.toThrow('audit failed');
+    expect((await sessions.findById(hostedId))?.revokedAt).toBeNull();
+    expect(await token.find(grantId)).toBeDefined();
+    expect(await providerSession.find(providerSessionId)).toBeDefined();
+    expect(await second.get('revokedGrant:' + grantId)).toBeUndefined();
+
+    await revokeOidcAccount(second, owner, async (tx) => {
+      expect(await sessions.revokeAllActiveByUserId(owner, tx)).toBe(1);
+    });
+    expect((await sessions.findById(hostedId))?.revokedAt).not.toBeNull();
+    expect(await token.find(grantId)).toBeUndefined();
+    expect(await providerSession.find(providerSessionId)).toBeUndefined();
+  });
+
   it('rejects expired, absent and non-object records without creating rows', async () => {
     const expired = 'RefreshToken:' + randomUUID();
     const missing = 'RefreshToken:' + randomUUID();

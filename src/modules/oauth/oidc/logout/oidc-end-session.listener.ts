@@ -153,16 +153,19 @@ export class OidcEndSessionListener {
       ) return true;
 
       if (all) {
-        // Retire provider grants before invalidating the hosted credentials.
+        // Retire provider grants and hosted credentials in one transaction.
         // Memory storage is an isolated test backend, not an account-wide store.
         const backend = this.appEnv.OIDC_STORAGE_BACKEND ??
           (this.appEnv.NODE_ENV === 'test' ? 'memory' : 'postgres');
         if (backend === 'postgres') {
-          await revokeOidcAccount(this.storageRepository, hosted.sub);
+          await revokeOidcAccount(this.storageRepository, hosted.sub, (tx) =>
+            this.userAuthService.logoutAllActiveSessions(hosted.sub, ip, tx),
+          );
         } else if (this.appEnv.NODE_ENV !== 'test') {
           throw new Error('Account-wide logout requires PostgreSQL OIDC storage');
+        } else {
+          await this.userAuthService.logoutAllActiveSessions(hosted.sub, ip);
         }
-        await this.userAuthService.logoutAllActiveSessions(hosted.sub, ip);
       } else {
         await this.userAuthService.logout(hosted.sessionId, hosted.sub, ip);
       }

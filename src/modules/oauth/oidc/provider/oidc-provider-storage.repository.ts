@@ -25,7 +25,7 @@ export class OidcProviderStorageRepository {
   // A shared transaction-scoped lock coordinates all adapter mutations,
   // including membership moves and secondary indexes across model types.
   async withMutation<T>(
-    operation: (store: OidcStorageMutation) => Promise<T>,
+    operation: (store: OidcStorageMutation, tx: DrizzleTx) => Promise<T>,
   ): Promise<T> {
     return this.drizzleService.transaction(async (tx) => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(729640183119202602::bigint)`);
@@ -36,7 +36,7 @@ export class OidcProviderStorageRepository {
         consume: (key, time) => this.consume(key, time, tx),
         findGrantKeys: (id, models) => this.findGrantKeys(id, models, tx),
         findAccountModels: (id) => this.findAccountModels(id, tx),
-      });
+      }, tx);
     });
   }
 

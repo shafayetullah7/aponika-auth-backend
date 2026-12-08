@@ -178,7 +178,7 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
       state: 'all.cross-instance',
     }, 'all');
 
-    expect(logoutAllActiveSessions).toHaveBeenCalledWith(AUTHENTICATED_TEST_USER.user.id, expect.any(String));
+    expect(logoutAllActiveSessions).toHaveBeenCalledWith(AUTHENTICATED_TEST_USER.user.id, expect.any(String), expect.any(Object));
     await assertRetired(other.grantId);
     await exchangeRefreshToken(servers[1].agent, other.token).expect(400);
     await exchangeRefreshToken(servers[0].agent, current.token).expect(400);

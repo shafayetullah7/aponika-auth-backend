@@ -471,7 +471,7 @@ describe('UserAuthService', () => {
     userSessionService.revokeSessionForUser.mockResolvedValueOnce(session);
     await service.logout(session.id, user.id, '127.0.0.1');
 
-    expect(userSessionService.revokeSessionForUser).toHaveBeenCalledWith(session.id, user.id);
+    expect(userSessionService.revokeSessionForUser).toHaveBeenCalledWith(session.id, user.id, 'tx');
     expect(auditService.record).toHaveBeenCalledWith(
       expect.objectContaining({
         actorType: AuditActorTypeEnum.USER,
@@ -481,13 +481,14 @@ describe('UserAuthService', () => {
         resourceId: session.id,
         ip: '127.0.0.1',
       }),
+      'tx',
     );
   });
 
   it('does not audit a foreign or absent session as revoked', async () => {
     userSessionService.revokeSessionForUser.mockResolvedValueOnce(null);
     await service.logout(session.id, user.id, '127.0.0.1');
-    expect(userSessionService.revokeSessionForUser).toHaveBeenCalledWith(session.id, user.id);
+    expect(userSessionService.revokeSessionForUser).toHaveBeenCalledWith(session.id, user.id, 'tx');
     expect(auditService.record).not.toHaveBeenCalled();
   });
 
@@ -498,6 +499,7 @@ describe('UserAuthService', () => {
 
     expect(userSessionService.revokeAllActiveByUserId).toHaveBeenCalledWith(
       user.id,
+      'tx',
     );
     expect(auditService.record).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -509,6 +511,7 @@ describe('UserAuthService', () => {
         metadata: { revokedSessions: 2 },
         ip: '127.0.0.1',
       }),
+      'tx',
     );
   });
 
@@ -519,6 +522,17 @@ describe('UserAuthService', () => {
     await service.logoutAllActiveSessions(user.id, '127.0.0.1');
 
     expect(auditService.record).not.toHaveBeenCalled();
+  });
+
+  it('uses the caller transaction for account-wide revocation and audit', async () => {
+    userSessionService.revokeAllActiveByUserId.mockResolvedValueOnce(1);
+    const tx = {} as never;
+    await service.logoutAllActiveSessions(user.id, null, tx);
+    expect(drizzleService.transaction).not.toHaveBeenCalled();
+    expect(userSessionService.revokeAllActiveByUserId).toHaveBeenCalledWith(user.id, tx);
+    expect(auditService.record).toHaveBeenCalledWith(expect.objectContaining({
+      metadata: { revokedSessions: 1 },
+    }), tx);
   });
 
   it('rejects a refresh whose session changed after credential verification', async () => {

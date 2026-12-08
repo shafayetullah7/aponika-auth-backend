@@ -383,39 +383,43 @@ export class UserAuthService {
     userId: string,
     ip?: string | null,
   ): Promise<void> {
-    const revoked = await this.userSessionService.revokeSessionForUser(sessionId, userId);
-    if (!revoked) return;
-
-    await this.auditService.record({
-      actorType: AuditActorTypeEnum.USER,
-      actorId: userId,
-      action: AuditActionEnum.USER_LOGOUT,
-      resourceType: 'user_session',
-      resourceId: sessionId,
-      ip: ip ?? null,
+    await this.drizzleService.transaction(async (tx) => {
+      const revoked = await this.userSessionService.revokeSessionForUser(sessionId, userId, tx);
+      if (!revoked) return;
+      await this.auditService.record({
+        actorType: AuditActorTypeEnum.USER,
+        actorId: userId,
+        action: AuditActionEnum.USER_LOGOUT,
+        resourceType: 'user_session',
+        resourceId: sessionId,
+        ip: ip ?? null,
+      }, tx);
     });
   }
 
   async logoutAllActiveSessions(
     userId: string,
     ip?: string | null,
+    tx?: DrizzleTx,
   ): Promise<void> {
-    const revoked = await this.userSessionService.revokeAllActiveByUserId(
-      userId,
-    );
-    if (revoked === 0) {
-      return;
+    const revokeAndAudit = async (executor: DrizzleTx): Promise<void> => {
+      const revoked = await this.userSessionService.revokeAllActiveByUserId(userId, executor);
+      if (revoked === 0) return;
+      await this.auditService.record({
+        actorType: AuditActorTypeEnum.USER,
+        actorId: userId,
+        action: AuditActionEnum.USER_LOGOUT,
+        resourceType: 'user_session',
+        resourceId: userId,
+        metadata: { revokedSessions: revoked },
+        ip: ip ?? null,
+      }, executor);
+    };
+    if (tx) {
+      await revokeAndAudit(tx);
+    } else {
+      await this.drizzleService.transaction(revokeAndAudit);
     }
-
-    await this.auditService.record({
-      actorType: AuditActorTypeEnum.USER,
-      actorId: userId,
-      action: AuditActionEnum.USER_LOGOUT,
-      resourceType: 'user_session',
-      resourceId: userId,
-      metadata: { revokedSessions: revoked },
-      ip: ip ?? null,
-    });
   }
 
   getCurrentUser(auth: AuthenticatedUser): PublicUser {
