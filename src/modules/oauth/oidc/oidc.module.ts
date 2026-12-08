@@ -1,5 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { JwtResourceGuardModule } from '@/libs/auth/jwt-resource.guard.module';
+import { OidcStatusAdmissionService } from './token/oidc-status-admission.service';
 import { OidcAccessStatusController } from './token/oidc-access-status.controller';
 import { OidcAccessStatusService } from './token/oidc-access-status.service';
 import { JwtModule } from '@nestjs/jwt';
@@ -57,6 +58,7 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
     OidcResourceConfigService,
     OidcTokenClaimsService,
     OidcAccessStatusService,
+    OidcStatusAdmissionService,
     OidcTokenAuditListener,
     OidcTokenRateLimiterService,
     OidcProviderStorageRepository,

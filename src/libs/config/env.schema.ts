@@ -52,6 +52,9 @@ export const envSchema = z.object({
   /** OIDC ephemeral artifact storage (`memory` for tests, `postgres` otherwise). */
   OIDC_STORAGE_BACKEND: z.enum(['memory', 'postgres']).optional(),
 
+  OIDC_STATUS_MAX_REQUESTS_PER_MINUTE: z.coerce.number().int().positive().default(6000),
+  OIDC_STATUS_MAX_IN_FLIGHT: z.coerce.number().int().positive().default(32),
+
   /**
    * Default resource indicator / JWT `aud` for access tokens (Byte Forge API in dev).
    */
@@ -106,6 +109,9 @@ export const envSchema = z.object({
   AUTH_FRONTEND_URL: z.string().url().default('http://localhost:3011'),
 }).superRefine((data, ctx) => {
   if (data.NODE_ENV === 'production') {
+    if (data.OIDC_STORAGE_BACKEND === 'memory') {
+      ctx.addIssue({ code: 'custom', path: ['OIDC_STORAGE_BACKEND'], message: 'Production requires PostgreSQL OIDC storage' });
+    }
     const cookieKeys = parseOidcCookieKeys(data.OIDC_COOKIE_KEYS);
     if (cookieKeys.length === 0) {
       ctx.addIssue({

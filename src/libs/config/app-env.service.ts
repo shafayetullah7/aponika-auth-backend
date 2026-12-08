@@ -78,6 +78,12 @@ export class AppEnvService {
     return this.configService.get('OIDC_STORAGE_BACKEND', { infer: true });
   }
 
+  get OIDC_STATUS_MAX_REQUESTS_PER_MINUTE() {
+    return this.configService.get('OIDC_STATUS_MAX_REQUESTS_PER_MINUTE', { infer: true });
+  }
+  get OIDC_STATUS_MAX_IN_FLIGHT() {
+    return this.configService.get('OIDC_STATUS_MAX_IN_FLIGHT', { infer: true });
+  }
   get OIDC_DEFAULT_RESOURCE() {
     return this.configService.get('OIDC_DEFAULT_RESOURCE', { infer: true });
   }
