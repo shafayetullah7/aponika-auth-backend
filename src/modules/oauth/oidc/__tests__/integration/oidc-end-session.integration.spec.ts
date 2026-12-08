@@ -132,7 +132,7 @@ describe('OIDC end_session integration', () => {
     }
   });
 
-  it('does not revoke all hosted sessions for this-browser end_session state', async () => {
+  it('does not revoke hosted sessions without a verified cookie', async () => {
     const logoutAllActiveSessions = jest.fn().mockResolvedValue(undefined);
     const logout = jest.fn().mockResolvedValue(undefined);
     const cookieService = createNodeCompatibleCookieService();
@@ -161,7 +161,7 @@ describe('OIDC end_session integration', () => {
       });
 
       expect(logoutAllActiveSessions).not.toHaveBeenCalled();
-      expect(logout).toHaveBeenCalledWith(AUTHENTICATED_TEST_USER.session.id, AUTHENTICATED_TEST_USER.user.id, expect.any(String));
+      expect(logout).not.toHaveBeenCalled();
     } finally {
       await closeOidcTestServer(server);
     }

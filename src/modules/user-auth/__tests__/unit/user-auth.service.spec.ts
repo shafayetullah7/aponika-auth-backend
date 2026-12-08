@@ -467,9 +467,10 @@ describe('UserAuthService', () => {
   });
 
   it('revokes the session and audits logout', async () => {
+    userSessionService.revokeSessionForUser.mockResolvedValueOnce(session);
     await service.logout(session.id, user.id, '127.0.0.1');
 
-    expect(userSessionService.revokeSession).toHaveBeenCalledWith(session.id);
+    expect(userSessionService.revokeSessionForUser).toHaveBeenCalledWith(session.id, user.id);
     expect(auditService.record).toHaveBeenCalledWith(
       expect.objectContaining({
         actorType: AuditActorTypeEnum.USER,
