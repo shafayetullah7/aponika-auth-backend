@@ -22,7 +22,7 @@ export class UserSessionService {
     userId: string;
     deviceInfo: DeviceInfo;
     ip: string;
-  }): Promise<TUserSession> {
+  }, tx?: DrizzleTx): Promise<TUserSession> {
     const expiresAt = new Date(Date.now() + this.appEnv.SESSION_MAX_AGE);
     const placeholderHash = await hashPassword(
       randomBytes(32).toString('base64url'),
@@ -34,16 +34,18 @@ export class UserSessionService {
       ip: input.ip,
       refreshTokenHash: placeholderHash,
       expiresAt,
-    });
+    }, tx);
   }
 
   async setRefreshTokenHash(
     sessionId: string,
     refreshToken: string,
+    tx?: DrizzleTx,
   ): Promise<void> {
-    await this.userSessionRepository.update(sessionId, {
+    const updated = await this.userSessionRepository.update(sessionId, {
       refreshTokenHash: await hashPassword(refreshToken),
-    });
+    }, tx);
+    if (!updated) throw new Error('Session missing during token issuance');
   }
 
   async rotateRefreshToken(

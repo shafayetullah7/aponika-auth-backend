@@ -28,6 +28,7 @@ import {
 import { AuditService } from '@/modules/audit/audit.service';
 import { EmailVerificationRepository } from '@/modules/identity/email-verification.repository';
 import { IdentityRepository } from '@/modules/identity/identity.repository';
+import { lockHostedAccount } from '@/modules/session/hosted-account-lock';
 import { UserSessionService } from '@/modules/session/user-session.service';
 import { LoginUserInput } from './dto/login-user.dto';
 import { RegisterUserInput } from './dto/register-user.dto';
@@ -273,38 +274,47 @@ export class UserAuthService {
       throw error;
     }
 
-    const session = await this.userSessionService.createSession({
-      userId: record.user.id,
-      deviceInfo,
-      ip,
-    });
-
-    const tokens = await this.issueTokens(record.user.id, session.id);
-    await this.userSessionService.setRefreshTokenHash(
-      session.id,
-      tokens.refreshToken,
-    );
-    this.userLoginRateLimiter.reset(rateLimitKey);
-
-    await this.auditService.record({
-      actorType: AuditActorTypeEnum.USER,
-      actorId: record.user.id,
-      action: AuditActionEnum.USER_LOGIN_SUCCESS,
-      resourceType: 'user',
-      resourceId: record.user.id,
-      metadata: { email: record.user.email, sessionId: session.id },
-      ip,
-      userAgent:
-        typeof deviceInfo.userAgent === 'string'
-          ? deviceInfo.userAgent
-          : undefined,
-    });
-
-    return {
-      tokens,
-      user: this.toPublicUser(record.user, record.credential, record.profile),
-      session,
-    };
+    try {
+      const result = await this.drizzleService.transaction(async (tx) => {
+        await lockHostedAccount(tx, record.user.id);
+        const current = await this.identityRepository.findByIdWithCredentialAndProfile(record.user.id, tx);
+        if (!current || current.user.status !== UserStatusEnum.ACTIVE ||
+            !current.credential.emailVerified ||
+            current.credential.passwordHash !== record.credential.passwordHash) {
+          throw this.invalidCredentialsException(lang);
+        }
+        const session = await this.userSessionService.createSession({
+          userId: current.user.id,
+          deviceInfo,
+          ip,
+        }, tx);
+        const tokens = await this.issueTokens(current.user.id, session.id);
+        await this.userSessionService.setRefreshTokenHash(session.id, tokens.refreshToken, tx);
+        await this.auditService.record({
+          actorType: AuditActorTypeEnum.USER,
+          actorId: current.user.id,
+          action: AuditActionEnum.USER_LOGIN_SUCCESS,
+          resourceType: 'user',
+          resourceId: current.user.id,
+          metadata: { email: current.user.email, sessionId: session.id },
+          ip,
+          userAgent: typeof deviceInfo.userAgent === 'string' ? deviceInfo.userAgent : undefined,
+        }, tx);
+        return {
+          tokens,
+          user: this.toPublicUser(current.user, current.credential, current.profile),
+          session,
+        };
+      });
+      this.userLoginRateLimiter.reset(rateLimitKey);
+      return result;
+    } catch (error) {
+      if (error instanceof CustomException) {
+        this.userLoginRateLimiter.recordFailedAttempt(rateLimitKey);
+        await this.recordLoginFailure(payload.email, ip, 'account_changed', lang);
+      }
+      throw error;
+    }
   }
 
   async refreshTokens(currentRefreshToken: string): Promise<{
@@ -403,6 +413,7 @@ export class UserAuthService {
     tx?: DrizzleTx,
   ): Promise<void> {
     const revokeAndAudit = async (executor: DrizzleTx): Promise<void> => {
+      await lockHostedAccount(executor, userId);
       const revoked = await this.userSessionService.revokeAllActiveByUserId(userId, executor);
       if (revoked === 0) return;
       await this.auditService.record({

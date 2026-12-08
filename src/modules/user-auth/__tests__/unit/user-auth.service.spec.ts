@@ -14,6 +14,8 @@ import { UserSessionService } from '@/modules/session/user-session.service';
 import { UserLoginRateLimiterService } from '../../user-login-rate-limiter.service';
 import { UserAuthService } from '../../user-auth.service';
 
+jest.mock('@/modules/session/hosted-account-lock', () => ({ lockHostedAccount: jest.fn() }));
+
 jest.mock('@/libs/crypto/password', () => ({
   hashPassword: jest.fn(async (value: string) => `hashed:${value}`),
   verifyPassword: jest.fn(async (plain: string, hash: string) =>
@@ -30,6 +32,7 @@ describe('UserAuthService', () => {
   const identityRepository = {
     findByEmail: jest.fn(),
     findByEmailWithCredentialAndProfile: jest.fn(),
+    findByIdWithCredentialAndProfile: jest.fn(),
     createUserWithCredential: jest.fn(),
     findCredentialByUserId: jest.fn(),
     markEmailVerified: jest.fn(),
@@ -306,6 +309,7 @@ describe('UserAuthService', () => {
       credential: { ...credential, emailVerified: true },
       profile,
     });
+    identityRepository.findByIdWithCredentialAndProfile.mockResolvedValue({ user, credential: { ...credential, emailVerified: true }, profile });
     userSessionService.createSession.mockResolvedValue(session);
 
     const result = await service.login(
@@ -316,14 +320,31 @@ describe('UserAuthService', () => {
     );
 
     expect(result.user.emailVerified).toBe(true);
-    expect(userSessionService.setRefreshTokenHash).toHaveBeenCalled();
+    expect(userSessionService.setRefreshTokenHash).toHaveBeenCalledWith(session.id, 'signed-token', 'tx');
+    expect(userSessionService.createSession).toHaveBeenCalledWith(expect.objectContaining({ userId: user.id }), 'tx');
     expect(userLoginRateLimiter.reset).toHaveBeenCalled();
     expect(auditService.record).toHaveBeenCalledWith(
       expect.objectContaining({
         action: AuditActionEnum.USER_LOGIN_SUCCESS,
         actorId: user.id,
       }),
+      'tx',
     );
+  });
+
+  it.each(['password', 'status', 'verification'])('rejects login when %s changes after password verification', async (change) => {
+    const initial = { user, credential: { ...credential, emailVerified: true }, profile };
+    identityRepository.findByEmailWithCredentialAndProfile.mockResolvedValue(initial);
+    identityRepository.findByIdWithCredentialAndProfile.mockResolvedValue({
+      ...initial,
+      user: { ...user, status: change === 'status' ? UserStatusEnum.SUSPENDED : UserStatusEnum.ACTIVE },
+      credential: { ...initial.credential, passwordHash: change === 'password' ? 'new-hash' : credential.passwordHash, emailVerified: change !== 'verification' },
+    });
+    await expect(service.login({ email: user.email, password: 'Password1!' }, {}, '127.0.0.1')).rejects.toMatchObject({
+      statusCode: HttpStatus.UNAUTHORIZED,
+    });
+    expect(userSessionService.createSession).not.toHaveBeenCalled();
+    expect(jwtService.signAsync).not.toHaveBeenCalled();
   });
 
   it('rejects login for unverified email', async () => {

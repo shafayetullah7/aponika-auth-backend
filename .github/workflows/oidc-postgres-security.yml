@@ -57,3 +57,5 @@ jobs:
         run: |
           pnpm typecheck
           pnpm build
+      - name: Verify full application startup and mounted routes
+        run: bash scripts/ci-auth-startup.sh

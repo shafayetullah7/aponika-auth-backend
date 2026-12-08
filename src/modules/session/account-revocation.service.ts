@@ -4,6 +4,7 @@ import type { DrizzleTx } from '@/_db/drizzle/types';
 import { AppEnvService } from '@/libs/config/app-env.service';
 import { OidcProviderStorageRepository } from '@/modules/oauth/oidc/provider/oidc-provider-storage.repository';
 import { revokeOidcAccount } from '@/modules/oauth/oidc/provider/oidc-postgres.adapter';
+import { lockHostedAccount } from './hosted-account-lock';
 import { UserSessionRepository } from './user-session.repository';
 
 @Injectable()
@@ -17,6 +18,7 @@ export class AccountRevocationService {
 
   async revoke(userId: string, change: (tx: DrizzleTx) => Promise<void>): Promise<void> {
     const complete = async (tx: DrizzleTx) => {
+      await lockHostedAccount(tx, userId);
       await change(tx);
       await this.sessions.revokeAllActiveByUserId(userId, tx);
     };

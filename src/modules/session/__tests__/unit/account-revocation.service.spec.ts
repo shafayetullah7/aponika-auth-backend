@@ -1,6 +1,8 @@
 import { AccountRevocationService } from '../../account-revocation.service';
 import { revokeOidcAccount } from '@/modules/oauth/oidc/provider/oidc-postgres.adapter';
 
+jest.mock('../../hosted-account-lock', () => ({ lockHostedAccount: jest.fn() }));
+
 jest.mock('@/modules/oauth/oidc/provider/oidc-postgres.adapter', () => ({ revokeOidcAccount: jest.fn() }));
 
 describe('AccountRevocationService', () => {
