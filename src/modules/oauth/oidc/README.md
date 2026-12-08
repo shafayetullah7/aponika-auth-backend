@@ -77,6 +77,8 @@ Confidential client secrets are stored hashed in DB; creating confidential clien
 | `login/oidc-account.service.ts` | `findAccount` + OIDC claims |
 | `login/oidc-hosted-error.service.ts` | `renderError` → auth frontend `/oauth/error` |
 
+The provider account resolver rejects suspended users and accounts without verified email, including when resolving identities for token operations.
+
 Unauthenticated users are sent to the auth frontend login; after F16 session cookies are present, `/interaction/:uid` completes login.
 
 `COOKIE_DOMAIN=localhost` shares F16 cookies across issuer and auth UI ports. Authorize errors that cannot redirect to the client go to `{AUTH_FRONTEND_URL}/oauth/error`.

@@ -4,10 +4,13 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import * as schema from '@/_db/drizzle/schema';
 import { OidcProviderStorageRepository } from '../../provider/oidc-provider-storage.repository';
+import { revokeOidcAccount } from '../../provider/oidc-postgres.adapter';
 import { OidcClientRegistry } from '../../client/oidc-client.registry';
 import { OIDC_ROUTE_PATHS } from '../../provider/oidc-routes.constants';
 import {
   AUTHENTICATED_TEST_USER,
+  buildAuthorizeQuery,
+  resolveAuthorizeRedirect,
   POST_LOGOUT_URI,
   completeRpInitiatedLogout,
   closeOidcTestServer,
@@ -182,6 +185,52 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     await assertRetired(other.grantId);
     await exchangeRefreshToken(servers[1].agent, other.token).expect(400);
     await exchangeRefreshToken(servers[0].agent, current.token).expect(400);
+  }, 30000);
+
+  it('rejects a login interaction that was in flight when its account logged out', async () => {
+    const registry = new OidcClientRegistry({} as never);
+    seedByteForgeWebClient(registry);
+    let entered!: () => void;
+    let release!: () => void;
+    const arrived = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const sessionBridge = {
+      resolveAuthenticatedUser: jest.fn(async () => {
+        entered();
+        await gate;
+        return AUTHENTICATED_TEST_USER;
+      }),
+    };
+    const server = await createOidcTestServer({
+      registry,
+      sessionBridge: sessionBridge as never,
+      appEnv: createTestAppEnv({ OIDC_STORAGE_BACKEND: 'postgres' }),
+      storageRepository: stores[0],
+    });
+    servers.push(server);
+    const { challenge } = createPkcePair();
+    const start = await server.agent.get(OIDC_ROUTE_PATHS.authorization)
+      .query(buildAuthorizeQuery(challenge)).redirects(0).expect(303);
+    const pending = server.agent.get(resolveAuthorizeRedirect(start.headers.location))
+      .redirects(0).timeout({ deadline: 10000 }).then((response) => response);
+    const timeout = setTimeout(release, 7000);
+    try {
+      await Promise.race([
+        arrived,
+        pending.then(() => { throw new Error('Login request completed before reaching the gate'); }),
+      ]);
+      await revokeOidcAccount(stores[1], AUTHENTICATED_TEST_USER.user.id);
+      release();
+      const response = await pending;
+      expect(response.status).toBe(303);
+      expect(response.headers.location).toContain('/oauth/error');
+      const fresh = await authorize(servers[1]);
+      await exchangeRefreshToken(servers[0].agent, fresh.token).expect(200);
+    } finally {
+      clearTimeout(timeout);
+      release();
+      await pending.catch(() => undefined);
+    }
   }, 30000);
 
   it('rejects refresh racing with explicit HTTP revocation and preserves another grant', async () => {

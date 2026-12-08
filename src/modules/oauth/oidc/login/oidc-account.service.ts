@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { UserStatusEnum } from '@/_db/drizzle/enum';
 import { IdentityRepository } from '@/modules/identity/identity.repository';
 
 type OidcAccount = {
@@ -20,14 +21,14 @@ export class OidcAccountService {
     id: string,
   ): Promise<OidcAccount | undefined> {
     const user = await this.identityRepository.findById(id);
-    if (!user) {
+    if (!user || user.status === UserStatusEnum.SUSPENDED) {
       return undefined;
     }
 
     const credential = await this.identityRepository.findCredentialByUserId(
       id,
     );
-    if (!credential) {
+    if (!credential?.emailVerified) {
       return undefined;
     }
 
