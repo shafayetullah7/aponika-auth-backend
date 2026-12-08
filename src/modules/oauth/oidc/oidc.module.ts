@@ -1,4 +1,7 @@
 import { Module, forwardRef } from '@nestjs/common';
+import { JwtResourceGuardModule } from '@/libs/auth/jwt-resource.guard.module';
+import { OidcAccessStatusController } from './token/oidc-access-status.controller';
+import { OidcAccessStatusService } from './token/oidc-access-status.service';
 import { JwtModule } from '@nestjs/jwt';
 import { DrizzleModule } from '@/_db/drizzle/drizzle.module';
 import { CookieModule } from '@/libs/cookie/cookie.module';
@@ -37,6 +40,7 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
     ResponseModule,
     AuditModule,
     JwtModule.register({}),
+    JwtResourceGuardModule,
     UserAuthModule,
   ],
   providers: [
@@ -52,13 +56,14 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
     OidcEndSessionListener,
     OidcResourceConfigService,
     OidcTokenClaimsService,
+    OidcAccessStatusService,
     OidcTokenAuditListener,
     OidcTokenRateLimiterService,
     OidcProviderStorageRepository,
     OidcProviderFactory,
     OidcService,
   ],
-  controllers: [OidcConsentController],
+  controllers: [OidcConsentController, OidcAccessStatusController],
   exports: [OidcService, OidcClientRegistry, OidcJwksService],
 })
 export class OidcModule {}

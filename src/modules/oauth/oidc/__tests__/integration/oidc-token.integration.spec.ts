@@ -70,6 +70,8 @@ describe('OIDC token integration', () => {
       });
 
       expect(accessPayload.payload.sub).toBe('user-1');
+      expect(accessPayload.payload.aponika_grant_id).toEqual(expect.any(String));
+      expect(accessPayload.payload.aponika_generation).toBe(0);
       expect(accessPayload.payload.email).toBe('user@example.com');
       expect(accessPayload.payload.email_verified).toBe(true);
 
