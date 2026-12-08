@@ -13,6 +13,7 @@ import { PasswordResetService } from './password-reset.service';
 @Module({
   imports: [SessionModule, IdentityModule, AuditModule, MailModule, JwtModule.register({})],
   controllers: [PasswordResetController],
+  exports: [PasswordResetAttemptRepository],
   providers: [
     PasswordResetService,
     PasswordResetAttemptRepository,

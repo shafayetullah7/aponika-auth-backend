@@ -17,12 +17,17 @@ describe('AccountService', () => {
   const identityRepository = {
     upsertProfileDisplayName: jest.fn(),
     updatePasswordHash: jest.fn(),
+    findByIdWithCredentialAndProfile: jest.fn(),
   };
 
   const i18n = {
     t: jest.fn((key: string) => key),
   };
 
+  const revocation = { revoke: jest.fn(async (_id: string, operation: (tx: unknown) => Promise<void>) => operation('tx')) };
+  const sessions = { findById: jest.fn() };
+  const resets = { deleteByEmail: jest.fn() };
+  const audit = { record: jest.fn() };
   let service: AccountService;
 
   const user = {
@@ -69,9 +74,12 @@ describe('AccountService', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    identityRepository.findByIdWithCredentialAndProfile.mockResolvedValue({ user, credential, profile });
+    sessions.findById.mockResolvedValue(session);
     service = new AccountService(
       identityRepository as unknown as IdentityRepository,
       i18n as unknown as I18nService,
+      revocation as never, sessions as never, resets as never, audit as never,
     );
   });
 
@@ -107,7 +115,20 @@ describe('AccountService', () => {
     expect(identityRepository.updatePasswordHash).toHaveBeenCalledWith(
       user.id,
       'hashed:NewPassword1!',
+      'tx',
     );
+    expect(resets.deleteByEmail).toHaveBeenCalledWith(user.email, 'tx');
+    expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'user.password.changed' }), 'tx');
+  });
+
+  it.each(['changed password', 'revoked session', 'suspended account'])('rejects stale authorization: %s', async (reason) => {
+    if (reason === 'changed password') identityRepository.findByIdWithCredentialAndProfile.mockResolvedValueOnce({ user, credential: { ...credential, passwordHash: 'new-hash' }, profile });
+    if (reason === 'revoked session') sessions.findById.mockResolvedValueOnce({ ...session, revokedAt: new Date() });
+    if (reason === 'suspended account') identityRepository.findByIdWithCredentialAndProfile.mockResolvedValueOnce({ user: { ...user, status: UserStatusEnum.SUSPENDED }, credential, profile });
+    await expect(service.changePassword(auth, { currentPassword: 'Password1!', newPassword: 'NewPassword1!' })).rejects.toMatchObject({ statusCode: HttpStatus.UNAUTHORIZED });
+    expect(identityRepository.updatePasswordHash).not.toHaveBeenCalled();
+    expect(resets.deleteByEmail).not.toHaveBeenCalled();
+    expect(audit.record).not.toHaveBeenCalled();
   });
 
   it('rejects password change with wrong current password', async () => {

@@ -4,6 +4,7 @@ import { AuditModule } from '@/modules/audit/audit.module';
 import { IdentityModule } from '@/modules/identity/identity.module';
 import { SessionModule } from '@/modules/session/session.module';
 import { MailModule } from '@/libs/mail/mail.module';
+import { PasswordResetModule } from '@/modules/password-reset/password-reset.module';
 import { AccountController } from '@/modules/account/account.controller';
 import { AccountService } from '@/modules/account/account.service';
 import { UserAuthController } from './user-auth.controller';
@@ -18,6 +19,7 @@ import { UserVerificationResendRateLimiterService } from './user-verification-re
     AuditModule,
     MailModule,
     SessionModule,
+    PasswordResetModule,
     JwtModule.register({}),
   ],
   controllers: [UserAuthController, AccountController],

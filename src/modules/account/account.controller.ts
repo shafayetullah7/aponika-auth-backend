@@ -6,8 +6,11 @@ import {
   HttpStatus,
   Patch,
   Post,
+  Res,
   UseGuards,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { CookieService } from '@/libs/cookie/cookie.service';
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { I18nContext, I18nService } from 'nestjs-i18n';
 import { CurrentUser } from '@/libs/decorators/current-user.decorator';
@@ -28,6 +31,7 @@ export class AccountController {
     private readonly accountService: AccountService,
     private readonly i18n: I18nService,
     private readonly responseService: ResponseService,
+    private readonly cookieService: CookieService,
   ) {}
 
   @ApiOperation({ summary: 'Get current user profile' })
@@ -69,9 +73,11 @@ export class AccountController {
   async changePassword(
     @CurrentUser() auth: AuthenticatedUser,
     @Body() payload: ChangePasswordDto,
+    @Res({ passthrough: true }) res: Response,
   ) {
     const lang = I18nContext.current()?.lang ?? 'en';
     await this.accountService.changePassword(auth, payload, lang);
+    this.cookieService.clearUserTokens(res);
 
     return this.responseService.success({
       message: this.i18n.t('message.success.userPasswordChanged', { lang }),
