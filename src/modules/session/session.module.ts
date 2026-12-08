@@ -1,4 +1,4 @@
-import { OidcProviderStorageRepository } from '@/modules/oauth/oidc/provider/oidc-provider-storage.repository';
+import { OidcStorageModule } from '@/modules/oauth/oidc/provider/oidc-storage.module';
 import { AccountRevocationService } from './account-revocation.service';
 import { Module } from '@nestjs/common';
 import { AdminSessionRepository } from './admin-session.repository';
@@ -7,8 +7,8 @@ import { UserSessionRepository } from './user-session.repository';
 import { UserSessionService } from './user-session.service';
 
 @Module({
+  imports: [OidcStorageModule],
   providers: [
-    OidcProviderStorageRepository,
     AdminSessionRepository,
     AdminSessionService,
     UserSessionRepository,
@@ -16,6 +16,7 @@ import { UserSessionService } from './user-session.service';
     AccountRevocationService,
   ],
   exports: [
+    AccountRevocationService,
     AdminSessionRepository,
     AdminSessionService,
     UserSessionRepository,

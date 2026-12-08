@@ -1,3 +1,5 @@
+import { currentAuthorizationGeneration, OidcProviderStorageRepository } from '../oidc/provider/oidc-provider-storage.repository';
+import { assertOidcScopeActive, withdrawOidcConsent } from '../oidc/provider/oidc-postgres.adapter';
 import { Injectable } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
@@ -11,7 +13,10 @@ import { DrizzleTx } from '@/_db/drizzle/types';
 
 @Injectable()
 export class OAuthConsentRepository {
-  constructor(private readonly drizzleService: DrizzleService) {}
+  constructor(
+    private readonly drizzleService: DrizzleService,
+    private readonly storage: OidcProviderStorageRepository,
+  ) {}
 
   async findRemembered(
     userId: string,
@@ -68,7 +73,8 @@ export class OAuthConsentRepository {
     userId: string,
     clientId: string,
   ): Promise<boolean> {
-    const [client] = await this.drizzleService.client
+    return this.storage.withMutation(async (store, tx) => {
+    const [client] = await tx
       .select({ id: oauthClientsTable.id })
       .from(oauthClientsTable)
       .where(eq(oauthClientsTable.clientId, clientId))
@@ -78,7 +84,7 @@ export class OAuthConsentRepository {
       return false;
     }
 
-    const deleted = await this.drizzleService.client
+    const deleted = await tx
       .delete(oauthConsentsTable)
       .where(
         and(
@@ -88,13 +94,24 @@ export class OAuthConsentRepository {
       )
       .returning({ id: oauthConsentsTable.id });
 
-    return deleted.length > 0;
+    if (deleted.length === 0) return false;
+    await withdrawOidcConsent(store, userId, clientId);
+    return true;
+    });
   }
 
   async upsert(
     data: Pick<TNewOAuthConsent, 'userId' | 'oauthClientId' | 'scopes' | 'remember'>,
     tx?: DrizzleTx,
   ): Promise<TOAuthConsent> {
+    if (!tx && currentAuthorizationGeneration() !== undefined) {
+      return this.storage.withMutation(async (store, innerTx) => {
+        const [client] = await innerTx.select({ clientId: oauthClientsTable.clientId }).from(oauthClientsTable).where(eq(oauthClientsTable.id, data.oauthClientId)).limit(1);
+        if (!client) throw new Error('OAuth client unavailable');
+        await assertOidcScopeActive(store, [data.userId], [client.clientId]);
+        return this.upsert(data, innerTx);
+      });
+    }
     const executor = this.drizzleService.getExecutor(tx);
     const [row] = await executor
       .insert(oauthConsentsTable)

@@ -49,26 +49,125 @@ function accountIds(payload: Record<string, unknown>, model: string): Set<string
   return result;
 }
 
+function clientIds(payload: Record<string, unknown>, model: string): Set<string> {
+  const values = new Set<string>();
+  if (typeof payload.clientId === 'string') values.add(payload.clientId);
+  if (model === 'Interaction' && payload.params && typeof payload.params === 'object') {
+    const clientId: unknown = Reflect.get(payload.params, 'client_id');
+    if (typeof clientId === 'string') values.add(clientId);
+  }
+  return values;
+}
+
+function clientGenerationKey(clientId: string): string {
+  return 'clientGeneration:' + JSON.stringify(clientId);
+}
+
+function consentGenerationKey(accountId: string, clientId: string): string {
+  return 'consentGeneration:' + JSON.stringify([accountId, clientId]);
+}
+
+function disabledClientKey(clientId: string): string {
+  return 'disabledClient:' + JSON.stringify(clientId);
+}
+
+async function advanceGeneration(store: OidcStorageMutation): Promise<number> {
+  const generation = readGeneration(await store.get(AUTHORIZATION_GENERATION_KEY)) + 1;
+  if (!Number.isSafeInteger(generation)) throw new Error('OIDC authorization generation exhausted');
+  await store.set(AUTHORIZATION_GENERATION_KEY, generation);
+  return generation;
+}
+
+export async function assertOidcScopeActive(
+  store: OidcStorageMutation,
+  accounts: Iterable<string>,
+  clients: Iterable<string>,
+): Promise<void> {
+  const generation = currentAuthorizationGeneration();
+  for (const client of clients) {
+    if (await store.get(disabledClientKey(client))) throw new Error('OIDC client disabled');
+    if (generation !== undefined && readGeneration(await store.get(clientGenerationKey(client))) > generation) {
+      throw new Error('OIDC authorization superseded by client status change');
+    }
+    for (const account of accounts) {
+      if (generation !== undefined && readGeneration(await store.get(consentGenerationKey(account, client))) > generation) {
+        throw new Error('OIDC authorization superseded by consent withdrawal');
+      }
+    }
+  }
+  for (const account of accounts) {
+    if (generation !== undefined && readGeneration(await store.get(accountGenerationKey(account))) > generation) {
+      throw new Error('OIDC authorization superseded by account logout');
+    }
+  }
+}
+
 async function assertAuthorizationGeneration(
   store: OidcStorageMutation,
   model: string,
   payload: Record<string, unknown>,
 ): Promise<void> {
-  const generation = currentAuthorizationGeneration();
-  if (generation === undefined) return;
   const accounts = accountIds(payload, model);
+  const clients = clientIds(payload, model);
   if (grantable.has(model) && typeof payload.grantId === 'string') {
     const grant = await store.get(`Grant:${payload.grantId}`);
     if (grant && typeof grant === 'object') {
-      for (const account of accountIds(grant as Record<string, unknown>, 'Grant')) {
-        accounts.add(account);
-      }
+      const record = grant as Record<string, unknown>;
+      for (const account of accountIds(record, 'Grant')) accounts.add(account);
+      for (const client of clientIds(record, 'Grant')) clients.add(client);
     }
   }
-  for (const account of accounts) {
-    if (readGeneration(await store.get(accountGenerationKey(account))) > generation) {
-      throw new Error('OIDC authorization superseded by account logout');
+  await assertOidcScopeActive(store, accounts, clients);
+}
+
+async function retireClientGrants(
+  store: OidcStorageMutation,
+  clientId: string,
+  accountId?: string,
+): Promise<void> {
+  const grants = new Set<string>();
+  for (const row of await store.findClientModels(clientId)) {
+    const separator = row.storageKey.indexOf(':');
+    const model = row.storageKey.slice(0, separator);
+    const id = row.storageKey.slice(separator + 1);
+    if (!row.payload || typeof row.payload !== 'object') continue;
+    const payload = row.payload as Record<string, unknown>;
+    if (accountId !== undefined && !accountIds(payload, model).has(accountId)) continue;
+    if (model === 'Grant') grants.add(id);
+    if (grantable.has(model) && typeof payload.grantId === 'string') grants.add(payload.grantId);
+    if (model === 'Interaction') {
+      await store.set(revokedInteractionKeyFor(id), true);
+      await store.delete(row.storageKey);
     }
+  }
+  for (const id of grants) {
+    await revokeGrant(store, id);
+    await store.delete(`Grant:${id}`);
+  }
+}
+
+export async function withdrawOidcConsent(
+  store: OidcStorageMutation,
+  accountId: string,
+  clientId: string,
+): Promise<void> {
+  await store.set(consentGenerationKey(accountId, clientId), await advanceGeneration(store));
+  await retireClientGrants(store, clientId, accountId);
+}
+
+export async function setOidcClientAvailability(
+  store: OidcStorageMutation,
+  clientId: string,
+  disabled: boolean,
+): Promise<void> {
+  const previous = Boolean(await store.get(disabledClientKey(clientId)));
+  if (!disabled && !previous) return;
+  await store.set(clientGenerationKey(clientId), await advanceGeneration(store));
+  if (disabled) {
+    await store.set(disabledClientKey(clientId), true);
+    await retireClientGrants(store, clientId);
+  } else {
+    await store.delete(disabledClientKey(clientId));
   }
 }
 

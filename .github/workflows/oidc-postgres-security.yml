@@ -52,7 +52,7 @@ jobs:
       - name: Verify access status HTTP contract and admission limits
         run: pnpm exec jest --runInBand --runTestsByPath src/modules/oauth/oidc/__tests__/integration/oidc-access-status.http.spec.ts
       - name: Verify account lifecycle revocation
-        run: pnpm exec jest --runInBand --runTestsByPath src/modules/password-reset/__tests__/unit/password-reset.service.spec.ts src/modules/platform-admin/__tests__/unit/admin-user.service.spec.ts src/modules/session/__tests__/unit/account-revocation.service.spec.ts
+        run: pnpm exec jest --runInBand --runTestsByPath src/modules/password-reset/__tests__/unit/password-reset.service.spec.ts src/modules/platform-admin/__tests__/unit/admin-user.service.spec.ts src/modules/session/__tests__/unit/account-revocation.service.spec.ts src/modules/oauth/__tests__/unit/oauth-client.service.spec.ts src/modules/oauth/__tests__/unit/oauth-client.admin-api.spec.ts
       - name: Verify compiler and build
         run: |
           pnpm typecheck

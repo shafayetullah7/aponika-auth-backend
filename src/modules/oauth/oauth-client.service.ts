@@ -1,3 +1,5 @@
+import { OidcProviderStorageRepository } from './oidc/provider/oidc-provider-storage.repository';
+import { setOidcClientAvailability } from './oidc/provider/oidc-postgres.adapter';
 import { Injectable } from '@nestjs/common';
 import {
   OAuthClientStatusEnum,
@@ -37,6 +39,7 @@ export class OAuthClientService {
   constructor(
     private readonly oauthClientRepository: OAuthClientRepository,
     private readonly oidcClientRegistry: OidcClientRegistry,
+    private readonly storage: OidcProviderStorageRepository,
   ) {}
 
   async create(
@@ -172,26 +175,28 @@ export class OAuthClientService {
   }
 
   async disable(id: string): Promise<TOAuthClient> {
-    const updated = await this.oauthClientRepository.update(id, {
-      status: OAuthClientStatusEnum.DISABLED,
+    const updated = await this.storage.withMutation(async (store, tx) => {
+      const client = await this.oauthClientRepository.update(id, {
+        status: OAuthClientStatusEnum.DISABLED,
+      }, tx);
+      if (!client) throw new OAuthClientNotFoundError();
+      await setOidcClientAvailability(store, client.clientId, true);
+      return client;
     });
-
-    if (!updated) {
-      throw new OAuthClientNotFoundError();
-    }
 
     this.oidcClientRegistry.invalidate(updated.clientId);
     return updated;
   }
 
   async enable(id: string): Promise<TOAuthClient> {
-    const updated = await this.oauthClientRepository.update(id, {
-      status: OAuthClientStatusEnum.ACTIVE,
+    const updated = await this.storage.withMutation(async (store, tx) => {
+      const client = await this.oauthClientRepository.update(id, {
+        status: OAuthClientStatusEnum.ACTIVE,
+      }, tx);
+      if (!client) throw new OAuthClientNotFoundError();
+      await setOidcClientAvailability(store, client.clientId, false);
+      return client;
     });
-
-    if (!updated) {
-      throw new OAuthClientNotFoundError();
-    }
 
     this.oidcClientRegistry.invalidate(updated.clientId);
     return updated;

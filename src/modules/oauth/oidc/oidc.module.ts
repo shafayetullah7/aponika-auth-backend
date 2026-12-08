@@ -24,7 +24,7 @@ import { OidcEndSessionListener } from './logout/oidc-end-session.listener';
 import { OidcLogoutUiService } from './logout/oidc-logout-ui.service';
 import { OidcJwksService } from './boot/oidc-jwks.service';
 import { OidcProviderFactory } from './provider/oidc-provider.factory';
-import { OidcProviderStorageRepository } from './provider/oidc-provider-storage.repository';
+import { OidcStorageModule } from './provider/oidc-storage.module';
 import { OidcService } from './oidc.service';
 import { OidcResourceConfigService } from './token/oidc-resource.config';
 import { OidcTokenAuditListener } from './token/oidc-token-audit.listener';
@@ -34,6 +34,7 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
 @Module({
   imports: [
     DrizzleModule,
+    OidcStorageModule,
     forwardRef(() => OAuthModule),
     IdentityModule,
     SessionModule,
@@ -61,7 +62,6 @@ import { OidcTokenRateLimiterService } from './token/oidc-token-rate-limiter.ser
     OidcStatusAdmissionService,
     OidcTokenAuditListener,
     OidcTokenRateLimiterService,
-    OidcProviderStorageRepository,
     OidcProviderFactory,
     OidcService,
   ],

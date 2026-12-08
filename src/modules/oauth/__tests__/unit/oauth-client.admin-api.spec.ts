@@ -24,6 +24,7 @@ describe('OAuthClientService list/find/enable', () => {
     service = new OAuthClientService(
       repository as unknown as OAuthClientRepository,
       { invalidate: jest.fn() } as unknown as OidcClientRegistry,
+      { withMutation: async (op: (store: unknown, tx: unknown) => Promise<unknown>) => op({ get: jest.fn(), set: jest.fn(), delete: jest.fn() }, 'tx') } as never,
     );
   });
 

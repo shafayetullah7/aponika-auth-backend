@@ -7,6 +7,7 @@ import {
 import { OAuthClientConflictError } from '../../domain/oauth-client.errors';
 import { OAuthClientRepository } from '../../repositories/oauth-client.repository';
 import { OAuthClientService } from '../../oauth-client.service';
+import { OidcProviderStorageRepository } from '../../oidc/provider/oidc-provider-storage.repository';
 import { OidcClientRegistry } from '../../oidc/client/oidc-client.registry';
 
 jest.mock('@/libs/crypto/password', () => ({
@@ -46,6 +47,7 @@ describe('OAuthClientService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         OAuthClientService,
+        { provide: OidcProviderStorageRepository, useValue: { withMutation: async (op: (store: unknown, tx: unknown) => Promise<unknown>) => op({ get: jest.fn(), set: jest.fn(), findClientModels: jest.fn().mockResolvedValue([]) }, 'tx') } },
         {
           provide: OAuthClientRepository,
           useValue: repository,
@@ -196,7 +198,7 @@ describe('OAuthClientService', () => {
 
     expect(repository.update).toHaveBeenCalledWith('client-uuid', {
       status: OAuthClientStatusEnum.DISABLED,
-    });
+    }, 'tx');
     expect(result.status).toBe(OAuthClientStatusEnum.DISABLED);
     expect(oidcClientRegistry.invalidate).toHaveBeenCalledWith('byte-forge-web');
   });

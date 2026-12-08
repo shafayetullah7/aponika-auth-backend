@@ -122,6 +122,8 @@ Limits: the provider's initial protocol logout happens before the listener; the 
 
 Password reset and admin suspension now use the account-wide provider revocation transaction. Hosted sessions and OIDC grants are retired alongside the password or status change; a failed transaction rolls back the changes. A reset access token is tied to the current OTP attempt and consumes it atomically before updating the password. Replacement OTPs and completed resets invalidate old access tokens. Reactivation does not restore retired grant IDs. Existing offline JWTs still require online enforcement for immediate invalidation.
 
+Consent withdrawal retires stored grants and pending account-bound interactions for the selected application only, and atomically removes remembered consent. Disabling an OAuth client retires its grants across accounts and prevents new provider writes; re-enabling permits fresh authorization, not restoration of retired grants. Scoped generation markers reject requests started before the change, including stale remembered-consent writes. Hosted sessions for unrelated applications are preserved. Trusted first-party applications may authorize again under their existing consent policy. Client status changes performed outside the service are not covered by the marker contract.
+
 ### Revocation and retention policy
 
 - Retain grant, session and interaction revocation markers indefinitely for now: no verified maximum lifetime for stale writers has been established. Do not delete markers based only on token expiry. Retain account generation records and the global counter; never reset them independently. Monitor marker counts and database size before introducing a bounded cleanup policy.
