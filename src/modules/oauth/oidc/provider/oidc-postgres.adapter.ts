@@ -1,5 +1,12 @@
 import type { DrizzleTx } from '@/_db/drizzle/types';
-import type { OidcProviderStorageRepository, OidcStorageMutation } from './oidc-provider-storage.repository';
+import {
+  AUTHORIZATION_GENERATION_KEY,
+  accountGenerationKey,
+  currentAuthorizationGeneration,
+  readGeneration,
+  type OidcProviderStorageRepository,
+  type OidcStorageMutation,
+} from './oidc-provider-storage.repository';
 
 const grantable = new Set([
   'AccessToken',
@@ -22,13 +29,61 @@ function revokedSessionKeyFor(id: string): string {
   return `revokedSession:${id}`;
 }
 
+function revokedInteractionKeyFor(id: string): string {
+  return `revokedInteraction:${id}`;
+}
+
+function accountIds(payload: Record<string, unknown>, model: string): Set<string> {
+  const result = new Set<string>();
+  const add = (value: unknown) => {
+    if (typeof value === 'string' && value) result.add(value);
+  };
+  const field = (value: unknown, name: string): unknown =>
+    value && typeof value === 'object' ? Reflect.get(value, name) : undefined;
+  add(payload.accountId);
+  if (model === 'Interaction') {
+    add(field(payload.session, 'accountId'));
+    add(field(field(payload.result, 'login'), 'accountId'));
+    add(field(field(payload.lastSubmission, 'login'), 'accountId'));
+  }
+  return result;
+}
+
+async function assertAuthorizationGeneration(
+  store: OidcStorageMutation,
+  model: string,
+  payload: Record<string, unknown>,
+): Promise<void> {
+  const generation = currentAuthorizationGeneration();
+  if (generation === undefined) return;
+  const accounts = accountIds(payload, model);
+  if (grantable.has(model) && typeof payload.grantId === 'string') {
+    const grant = await store.get(`Grant:${payload.grantId}`);
+    if (grant && typeof grant === 'object') {
+      for (const account of accountIds(grant as Record<string, unknown>, 'Grant')) {
+        accounts.add(account);
+      }
+    }
+  }
+  for (const account of accounts) {
+    if (readGeneration(await store.get(accountGenerationKey(account))) > generation) {
+      throw new Error('OIDC authorization superseded by account logout');
+    }
+  }
+}
+
 export async function revokeOidcAccount(
   repository: OidcProviderStorageRepository,
   accountId: string,
   completeHostedLogout?: (tx: DrizzleTx) => Promise<void>,
 ): Promise<void> {
   await repository.withMutation(async (store, tx) => {
+    const generation = readGeneration(await store.get(AUTHORIZATION_GENERATION_KEY)) + 1;
+    if (!Number.isSafeInteger(generation)) throw new Error('OIDC authorization generation exhausted');
+    await store.set(AUTHORIZATION_GENERATION_KEY, generation);
+    await store.set(accountGenerationKey(accountId), generation);
     const grants = new Set<string>();
+    const interactions = new Set<string>();
     const sessions: { id: string; payload: Record<string, unknown> }[] = [];
     for (const row of await store.findAccountModels(accountId)) {
       const separator = row.storageKey.indexOf(':');
@@ -40,6 +95,7 @@ export async function revokeOidcAccount(
         grants.add(payload.grantId);
       }
       if (model === 'Session') sessions.push({ id, payload });
+      if (model === 'Interaction') interactions.add(id);
     }
     for (const id of grants) {
       await revokeGrant(store, id);
@@ -49,6 +105,10 @@ export async function revokeOidcAccount(
       await store.set(revokedSessionKeyFor(id), true);
       await store.delete(`Session:${id}`);
       await removeSecondaryIndexes(store, id, payload);
+    }
+    for (const id of interactions) {
+      await store.set(revokedInteractionKeyFor(id), true);
+      await store.delete(`Interaction:${id}`);
     }
     await completeHostedLogout?.(tx);
   });
@@ -246,6 +306,9 @@ export class OidcPostgresAdapter {
     if (this.model === 'Session' && await this.store.get(revokedSessionKeyFor(id))) {
       return undefined;
     }
+    if (this.model === 'Interaction' && await this.store.get(revokedInteractionKeyFor(id))) {
+      return undefined;
+    }
     const grantId = this.model === 'Grant' ? id :
       grantable.has(this.model) && payload && typeof payload === 'object'
         ? (payload as Record<string, unknown>).grantId : undefined;
@@ -286,6 +349,10 @@ export class OidcPostgresAdapter {
       if (this.model === 'Session' && await store.get(revokedSessionKeyFor(id))) {
         throw new Error('OIDC session has been revoked');
       }
+      if (this.model === 'Interaction' && await store.get(revokedInteractionKeyFor(id))) {
+        throw new Error('OIDC interaction has been revoked');
+      }
+      await assertAuthorizationGeneration(store, this.model, payload);
       const grantId = this.model === 'Grant' ? id : payload.grantId;
       if ((this.model === 'Grant' || grantable.has(this.model)) &&
           typeof grantId === 'string' &&

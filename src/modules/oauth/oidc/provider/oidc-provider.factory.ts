@@ -42,6 +42,7 @@ export type OidcStoredInteraction = {
 
 export type OidcProviderInstance = {
   issuer: string;
+  runWithAuthorizationFence?: <T>(operation: () => Promise<T>) => Promise<T>;
   use: (middleware: (ctx: object, next: () => Promise<unknown>) => Promise<void>) => unknown;
   callback: () => (req: unknown, res: unknown, next?: () => void) => void;
   interactionDetails: (req: unknown, res: unknown) => Promise<unknown>;
@@ -106,7 +107,7 @@ export class OidcProviderFactory {
     });
     const jwks = await this.jwksService.loadSigningJwks();
 
-    return new Provider(this.appEnv.OIDC_ISSUER, {
+    const provider = new Provider(this.appEnv.OIDC_ISSUER, {
       adapter,
       clients: [],
       cookies: {
@@ -182,5 +183,12 @@ export class OidcProviderFactory {
       conformIdTokenClaims: true,
       renderError: this.hostedErrorService.renderError,
     }) as OidcProviderInstance;
+    if (storageBackend === 'postgres') {
+      provider.runWithAuthorizationFence = (operation) => this.storageRepository.withAuthorizationFence(operation);
+      provider.use(async (_ctx, next) => {
+        await this.storageRepository.withAuthorizationFence(next);
+      });
+    }
+    return provider;
   }
 }

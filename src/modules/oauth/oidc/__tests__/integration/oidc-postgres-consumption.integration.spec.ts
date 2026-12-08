@@ -237,6 +237,27 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     expect(await providerSession.find(providerSessionId)).toBeUndefined();
   });
 
+  it('rejects stale authorization of new IDs while permitting fresh and unrelated authorization', async () => {
+    const owner = randomUUID();
+    const foreign = randomUUID();
+    const grant = new OidcPostgresAdapter('Grant', first);
+    const interaction = new OidcPostgresAdapter('Interaction', first);
+    const existing = randomUUID();
+    const oldPayload = { session: { accountId: owner } };
+    await interaction.upsert(existing, oldPayload, 3600);
+    await first.withAuthorizationFence(async () => {
+      await revokeOidcAccount(second, owner);
+      await expect(grant.upsert(randomUUID(), { accountId: owner }, 3600)).rejects.toThrow('superseded');
+      await expect(interaction.upsert(randomUUID(), { result: { login: { accountId: owner } } }, 3600)).rejects.toThrow('superseded');
+      await expect(grant.upsert(randomUUID(), { accountId: foreign }, 3600)).resolves.toBeUndefined();
+    });
+    expect(await interaction.find(existing)).toBeUndefined();
+    await expect(interaction.upsert(existing, oldPayload, 3600)).rejects.toThrow('revoked');
+    const fresh = randomUUID();
+    await first.withAuthorizationFence(() => grant.upsert(fresh, { accountId: owner }, 3600));
+    expect(await grant.find(fresh)).toBeDefined();
+  });
+
   it('rejects expired, absent and non-object records without creating rows', async () => {
     const expired = 'RefreshToken:' + randomUUID();
     const missing = 'RefreshToken:' + randomUUID();

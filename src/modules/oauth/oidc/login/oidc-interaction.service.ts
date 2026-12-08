@@ -134,52 +134,10 @@ export class OidcInteractionService {
     res: Response,
     provider: OidcProviderInstance,
   ): Promise<void> {
-    const uid = this.readInteractionUid(req);
-    const auth = await this.sessionBridge.resolveAuthenticatedUser(req, res);
-    if (!auth) {
-      if (!uid) {
-        this.redirectToHostedError(res, {
-          error: 'invalid_request',
-          error_description: 'Missing OIDC interaction id.',
-        });
-        return;
-      }
-
-      res.statusCode = 302;
-      res.setHeader('Location', this.buildLoginRedirectUrl(uid));
-      res.end();
-      return;
-    }
-
-    try {
-      const details = (await provider.interactionDetails(
-        req,
-        res,
-      )) as OidcInteractionDetails;
-
-      if (details.prompt.name === 'login') {
-        await provider.interactionFinished(
-          req,
-          res,
-          { login: { accountId: auth.user.id } },
-          { mergeWithLastSubmission: false },
-        );
-        return;
-      }
-
-      if (details.prompt.name === 'consent') {
-        this.assertConsentPromptForUser(details, auth.user.id);
-        const client = await this.oauthClientRepository.findByClientId(
-          details.params.client_id,
-        );
-        if (client?.trustedFirstParty) {
-          // Cookie is present on GET /interaction/:uid — finish in-process (303).
-          await this.finishConsentInteraction(req, res, provider, details, {
-            remember: false,
-          });
-          return;
-        }
-
+    return this.withAuthorizationFence(provider, async () => {
+      const uid = this.readInteractionUid(req);
+      const auth = await this.sessionBridge.resolveAuthenticatedUser(req, res);
+      if (!auth) {
         if (!uid) {
           this.redirectToHostedError(res, {
             error: 'invalid_request',
@@ -189,31 +147,75 @@ export class OidcInteractionService {
         }
 
         res.statusCode = 302;
-        res.setHeader('Location', this.buildConsentRedirectUrl(uid));
+        res.setHeader('Location', this.buildLoginRedirectUrl(uid));
         res.end();
         return;
       }
 
-      this.logger.warn(
-        `Unsupported OIDC interaction prompt: ${details.prompt.name}`,
-      );
-      await provider.interactionFinished(
-        req,
-        res,
-        {
-          error: 'server_error',
-          error_description: 'Unsupported interaction prompt',
-        },
-        { mergeWithLastSubmission: false },
-      );
-    } catch (error) {
-      this.redirectInteractionResumeError(
-        res,
-        error,
-        uid,
-        this.readStateFromInteractionError(error),
-      );
-    }
+      try {
+        const details = (await provider.interactionDetails(
+          req,
+          res,
+        )) as OidcInteractionDetails;
+
+        if (details.prompt.name === 'login') {
+          await provider.interactionFinished(
+            req,
+            res,
+            { login: { accountId: auth.user.id } },
+            { mergeWithLastSubmission: false },
+          );
+          return;
+        }
+
+        if (details.prompt.name === 'consent') {
+          this.assertConsentPromptForUser(details, auth.user.id);
+          const client = await this.oauthClientRepository.findByClientId(
+            details.params.client_id,
+          );
+          if (client?.trustedFirstParty) {
+            // Cookie is present on GET /interaction/:uid — finish in-process (303).
+            await this.finishConsentInteraction(req, res, provider, details, {
+              remember: false,
+            });
+            return;
+          }
+
+          if (!uid) {
+            this.redirectToHostedError(res, {
+              error: 'invalid_request',
+              error_description: 'Missing OIDC interaction id.',
+            });
+            return;
+          }
+
+          res.statusCode = 302;
+          res.setHeader('Location', this.buildConsentRedirectUrl(uid));
+          res.end();
+          return;
+        }
+
+        this.logger.warn(
+          `Unsupported OIDC interaction prompt: ${details.prompt.name}`,
+        );
+        await provider.interactionFinished(
+          req,
+          res,
+          {
+            error: 'server_error',
+            error_description: 'Unsupported interaction prompt',
+          },
+          { mergeWithLastSubmission: false },
+        );
+      } catch (error) {
+        this.redirectInteractionResumeError(
+          res,
+          error,
+          uid,
+          this.readStateFromInteractionError(error),
+        );
+      }
+    });
   }
 
   async getConsentPromptDetails(
@@ -222,33 +224,45 @@ export class OidcInteractionService {
     userId: string,
     provider: OidcProviderInstance,
   ): Promise<OidcConsentPromptDetails> {
-    const details = await this.readInteractionDetails(req, provider, uid);
-    this.assertConsentPromptForUser(details, userId);
+    return this.withAuthorizationFence(provider, async () => {
+      const details = await this.readInteractionDetails(req, provider, uid);
+      this.assertConsentPromptForUser(details, userId);
 
-    const client = await this.oauthClientRepository.findByClientId(
-      details.params.client_id,
-    );
-    if (!client) {
-      throw new NotFoundException(
-        `OAuth client "${details.params.client_id}" is not registered on this identity server`,
+      const client = await this.oauthClientRepository.findByClientId(
+        details.params.client_id,
       );
-    }
+      if (!client) {
+        throw new NotFoundException(
+          `OAuth client "${details.params.client_id}" is not registered on this identity server`,
+        );
+      }
 
-    const scopes = this.resolveRequestedScopes(details);
+      const scopes = this.resolveRequestedScopes(details);
 
-    const abortRedirectUrl = buildRpAbortRedirectUrl(details.params);
+      const abortRedirectUrl = buildRpAbortRedirectUrl(details.params);
 
-    if (client.trustedFirstParty) {
-      const redirectUrl = await this.finishConsentInteraction(
-        req,
-        createCapturingInteractionResponse().res,
-        provider,
-        details,
-        { remember: false, interactionUid: uid },
-      );
+      if (client.trustedFirstParty) {
+        const redirectUrl = await this.finishConsentInteraction(
+          req,
+          createCapturingInteractionResponse().res,
+          provider,
+          details,
+          { remember: false, interactionUid: uid },
+        );
 
-      if (!redirectUrl) {
-        throw new BadRequestException('Consent could not be completed');
+        if (!redirectUrl) {
+          throw new BadRequestException('Consent could not be completed');
+        }
+
+        return {
+          interactionUid: uid,
+          clientId: client.clientId,
+          clientName: client.name,
+          clientDescription: client.description,
+          scopes,
+          autoRedirectUrl: redirectUrl,
+          abortRedirectUrl,
+        };
       }
 
       return {
@@ -257,19 +271,9 @@ export class OidcInteractionService {
         clientName: client.name,
         clientDescription: client.description,
         scopes,
-        autoRedirectUrl: redirectUrl,
         abortRedirectUrl,
       };
-    }
-
-    return {
-      interactionUid: uid,
-      clientId: client.clientId,
-      clientName: client.name,
-      clientDescription: client.description,
-      scopes,
-      abortRedirectUrl,
-    };
+    });
   }
 
   async allowConsent(
@@ -279,22 +283,24 @@ export class OidcInteractionService {
     remember: boolean,
     provider: OidcProviderInstance,
   ): Promise<{ redirectUrl: string }> {
-    const details = await this.readInteractionDetails(req, provider, uid);
-    this.assertConsentPromptForUser(details, userId);
+    return this.withAuthorizationFence(provider, async () => {
+      const details = await this.readInteractionDetails(req, provider, uid);
+      this.assertConsentPromptForUser(details, userId);
 
-    const redirectUrl = await this.finishConsentInteraction(
-      req,
-      createCapturingInteractionResponse().res,
-      provider,
-      details,
-      { remember, interactionUid: uid },
-    );
+      const redirectUrl = await this.finishConsentInteraction(
+        req,
+        createCapturingInteractionResponse().res,
+        provider,
+        details,
+        { remember, interactionUid: uid },
+      );
 
-    if (!redirectUrl) {
-      throw new BadRequestException('Consent could not be completed');
-    }
+      if (!redirectUrl) {
+        throw new BadRequestException('Consent could not be completed');
+      }
 
-    return { redirectUrl };
+      return { redirectUrl };
+    });
   }
 
   async denyConsent(
@@ -303,20 +309,31 @@ export class OidcInteractionService {
     userId: string,
     provider: OidcProviderInstance,
   ): Promise<{ redirectUrl: string }> {
-    const details = await this.readInteractionDetails(req, provider, uid);
-    this.assertConsentPromptForUser(details, userId);
+    return this.withAuthorizationFence(provider, async () => {
+      const details = await this.readInteractionDetails(req, provider, uid);
+      this.assertConsentPromptForUser(details, userId);
 
-    const redirectUrl = await this.completeInteractionResult(
-      provider,
-      uid,
-      {
-        error: 'access_denied',
-        error_description: 'User denied consent',
-      },
-      true,
-    );
+      const redirectUrl = await this.completeInteractionResult(
+        provider,
+        uid,
+        {
+          error: 'access_denied',
+          error_description: 'User denied consent',
+        },
+        true,
+      );
 
-    return { redirectUrl };
+      return { redirectUrl };
+    });
+  }
+
+  private withAuthorizationFence<T>(
+    provider: OidcProviderInstance,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    return provider.runWithAuthorizationFence
+      ? provider.runWithAuthorizationFence(operation)
+      : operation();
   }
 
   private async finishConsentInteraction(

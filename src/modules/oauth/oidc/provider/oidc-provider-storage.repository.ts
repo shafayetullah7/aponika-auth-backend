@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable } from '@nestjs/common';
 import { and, eq, sql } from 'drizzle-orm';
 import type { DrizzleTx } from '@/_db/drizzle/types';
@@ -7,6 +8,26 @@ import {
   deserializeOidcStorageValue,
   serializeOidcStorageValue,
 } from './oidc-provider-storage.serialization';
+
+export const AUTHORIZATION_GENERATION_KEY = 'authorizationGeneration';
+
+export function accountGenerationKey(accountId: string): string {
+  return `accountGeneration:${accountId}`;
+}
+
+export function readGeneration(value: unknown): number {
+  if (value === undefined) return 0;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error('Invalid OIDC authorization generation');
+  }
+  return value;
+}
+
+const authorizationGeneration = new AsyncLocalStorage<number>();
+
+export function currentAuthorizationGeneration(): number | undefined {
+  return authorizationGeneration.getStore();
+}
 
 type StorageEntry = {
   value: unknown;
@@ -21,6 +42,12 @@ export type OidcStorageMutation = Pick<
 @Injectable()
 export class OidcProviderStorageRepository {
   constructor(private readonly drizzleService: DrizzleService) {}
+
+  async withAuthorizationFence<T>(operation: () => Promise<T>): Promise<T> {
+    if (currentAuthorizationGeneration() !== undefined) return operation();
+    const generation = readGeneration(await this.get(AUTHORIZATION_GENERATION_KEY));
+    return authorizationGeneration.run(generation, operation);
+  }
 
   // A shared transaction-scoped lock coordinates all adapter mutations,
   // including membership moves and secondary indexes across model types.
@@ -44,7 +71,13 @@ export class OidcProviderStorageRepository {
     return this.drizzleService.getExecutor(tx)
       .select({ storageKey: oidcProviderStorageTable.storageKey, payload: oidcProviderStorageTable.payload })
       .from(oidcProviderStorageTable)
-      .where(sql`${oidcProviderStorageTable.payload}->>'accountId' = ${accountId}`);
+      .where(sql`(
+        ${oidcProviderStorageTable.payload}->>'accountId' = ${accountId}
+        OR (split_part(${oidcProviderStorageTable.storageKey}, ':', 1) = 'Interaction'
+          AND (${oidcProviderStorageTable.payload}#>>'{session,accountId}' = ${accountId}
+            OR ${oidcProviderStorageTable.payload}#>>'{result,login,accountId}' = ${accountId}
+            OR ${oidcProviderStorageTable.payload}#>>'{lastSubmission,login,accountId}' = ${accountId}))
+      )`);
   }
 
   async findGrantKeys(
