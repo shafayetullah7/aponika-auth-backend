@@ -107,6 +107,7 @@ describe('OidcEndSessionListener', () => {
   async function emit(raw: string | undefined, logout = 'yes', state = 'browser.x', accountId: string | null = 'user-1') {
     const res = {};
     listener.attach({
+      use: jest.fn(),
       on: (_event: string, handler: (value: unknown) => void) => handler({
         req: { cookies: { userAccessToken: raw }, ip: '127.0.0.1' },
         res,

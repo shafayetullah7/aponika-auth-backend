@@ -45,6 +45,7 @@ describe('UserAuthService', () => {
   const userSessionService = {
     createSession: jest.fn(),
     setRefreshTokenHash: jest.fn(),
+    rotateRefreshToken: jest.fn(),
     getSessionWithUser: jest.fn(),
     isSessionActive: jest.fn(),
     revokeSession: jest.fn(),
@@ -520,10 +521,35 @@ describe('UserAuthService', () => {
     expect(auditService.record).not.toHaveBeenCalled();
   });
 
+  it('rejects a refresh whose session changed after credential verification', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: user.id, sessionId: session.id, role: 'user' });
+    userSessionService.getSessionWithUser.mockResolvedValue({
+      session: { ...session, refreshTokenHash: 'hashed:refresh-token' },
+      user, credential: { ...credential, emailVerified: true }, profile,
+    });
+    userSessionService.isSessionActive.mockReturnValue(true);
+    userSessionService.rotateRefreshToken.mockResolvedValueOnce(null);
+    await expect(service.refreshTokens('refresh-token')).rejects.toThrow('Session changed during refresh');
+    expect(userSessionService.rotateRefreshToken).toHaveBeenCalledWith(
+      session.id, user.id, 'hashed:refresh-token', 'signed-token',
+    );
+    expect(userSessionService.setRefreshTokenHash).not.toHaveBeenCalled();
+  });
+
+  it('rejects a refresh with a foreign subject before rotation', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: 'other-user', sessionId: session.id, role: 'user' });
+    userSessionService.getSessionWithUser.mockResolvedValue({
+      session, user, credential: { ...credential, emailVerified: true }, profile,
+    });
+    await expect(service.refreshTokens('refresh-token')).rejects.toThrow('Invalid session');
+    expect(userSessionService.rotateRefreshToken).not.toHaveBeenCalled();
+  });
+
   it('rejects refresh when session is revoked', async () => {
     jwtService.verifyAsync.mockResolvedValue({
       sub: user.id,
       sessionId: session.id,
+      role: 'user',
     });
     userSessionService.getSessionWithUser.mockResolvedValue({
       session: { ...session, revokedAt: new Date() },

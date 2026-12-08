@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, count, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, count, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import {
   TUser,
@@ -139,6 +139,26 @@ export class UserSessionRepository {
       .where(eq(userSessionsTable.id, id))
       .returning();
 
+    return row ?? null;
+  }
+
+  async rotateRefreshHash(
+    sessionId: string,
+    userId: string,
+    expectedHash: string,
+    nextHash: string,
+  ): Promise<TUserSession | null> {
+    const [row] = await this.drizzleService.client
+      .update(userSessionsTable)
+      .set({ refreshTokenHash: nextHash })
+      .where(and(
+        eq(userSessionsTable.id, sessionId),
+        eq(userSessionsTable.userId, userId),
+        eq(userSessionsTable.refreshTokenHash, expectedHash),
+        isNull(userSessionsTable.revokedAt),
+        sql`${userSessionsTable.expiresAt} > clock_timestamp()`,
+      ))
+      .returning();
     return row ?? null;
   }
 

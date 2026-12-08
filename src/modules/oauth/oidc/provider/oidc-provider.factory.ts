@@ -42,6 +42,7 @@ export type OidcStoredInteraction = {
 
 export type OidcProviderInstance = {
   issuer: string;
+  use: (middleware: (ctx: object, next: () => Promise<unknown>) => Promise<void>) => unknown;
   callback: () => (req: unknown, res: unknown, next?: () => void) => void;
   interactionDetails: (req: unknown, res: unknown) => Promise<unknown>;
   interactionFinished: (

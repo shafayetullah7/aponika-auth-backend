@@ -1,3 +1,4 @@
+import { UserSessionRepository } from '@/modules/session/user-session.repository';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -41,6 +42,16 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
         storage_key text PRIMARY KEY,
         payload jsonb NOT NULL,
         expires_at timestamptz,
+        created_at timestamptz NOT NULL DEFAULT now(),
+        updated_at timestamptz NOT NULL DEFAULT now()
+      )
+    `);
+    await firstPool.query(`
+      CREATE TABLE user_sessions (
+        id uuid PRIMARY KEY, user_id uuid NOT NULL,
+        device_info jsonb NOT NULL DEFAULT '{}', ip inet,
+        refresh_token_hash varchar(255) NOT NULL,
+        revoked_at timestamptz, expires_at timestamptz NOT NULL,
         created_at timestamptz NOT NULL DEFAULT now(),
         updated_at timestamptz NOT NULL DEFAULT now()
       )
@@ -130,6 +141,29 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     await expect(refresh.consume(id)).rejects.toThrow('invalid_grant');
     expect(await refresh.find(id)).toBeUndefined();
     expect(await first.get('revokedGrant:' + payload.grantId)).toBe(true);
+  });
+
+  it('allows one hosted hash rotation and refuses writes after revocation', async () => {
+    const owner = randomUUID();
+    const id = randomUUID();
+    await firstPool.query(
+      "INSERT INTO user_sessions(id, user_id, refresh_token_hash, expires_at) VALUES ($1, $2, 'original', now() + interval '1 hour')",
+      [id, owner],
+    );
+    const firstSessions = new UserSessionRepository(new DrizzleService(firstDb));
+    const secondSessions = new UserSessionRepository(new DrizzleService(drizzle(secondPool, { schema })));
+    expect(await firstSessions.rotateRefreshHash(id, randomUUID(), 'original', 'foreign')).toBeNull();
+    const results = await Promise.all([
+      firstSessions.rotateRefreshHash(id, owner, 'original', 'first'),
+      secondSessions.rotateRefreshHash(id, owner, 'original', 'second'),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    const winner = results.find(Boolean)!;
+    await expect(secondSessions.revokeForUser(id, owner)).resolves.not.toBeNull();
+    expect(await firstSessions.rotateRefreshHash(id, owner, winner.refreshTokenHash, 'late')).toBeNull();
+    const stored = await secondSessions.findById(id);
+    expect(stored?.revokedAt).not.toBeNull();
+    expect(stored?.refreshTokenHash).toBe(winner.refreshTokenHash);
   });
 
   it('rejects expired, absent and non-object records without creating rows', async () => {

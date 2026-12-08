@@ -45,6 +45,20 @@ export class UserSessionService {
     });
   }
 
+  async rotateRefreshToken(
+    sessionId: string,
+    userId: string,
+    expectedHash: string,
+    refreshToken: string,
+  ): Promise<TUserSession | null> {
+    return this.userSessionRepository.rotateRefreshHash(
+      sessionId,
+      userId,
+      expectedHash,
+      await hashPassword(refreshToken),
+    );
+  }
+
   async getSessionWithUser(
     sessionId: string,
   ): Promise<UserSessionWithUser | null> {

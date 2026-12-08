@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type { Request, Response } from 'express';
 import { AppEnvService } from '@/libs/config/app-env.service';
+import { verifyPassword } from '@/libs/crypto/password';
 import { CookieService } from '@/libs/cookie/cookie.service';
 import { UserAuthService } from '@/modules/user-auth/user-auth.service';
 import { UserSessionService } from '@/modules/session/user-session.service';
@@ -23,6 +24,7 @@ type HostedAccessPayload = {
 @Injectable()
 export class OidcEndSessionListener {
   private readonly logger = new Logger(OidcEndSessionListener.name);
+  private readonly completion = new WeakMap<object, Promise<boolean>>();
 
   constructor(
     private readonly userAuthService: UserAuthService,
@@ -33,48 +35,86 @@ export class OidcEndSessionListener {
   ) {}
 
   attach(provider: OidcProviderInstance): void {
+    // Provider.use installs middleware before its route executor in 9.11.3.
+    // Await the work recorded by the synchronous success event before Koa
+    // sends the redirect. A failed database operation must not signal success.
+    provider.use(async (ctx, next) => {
+      await next();
+      const pending = this.completion.get(ctx);
+      if (!pending) return;
+      try {
+        if (!(await pending)) {
+          const response = ctx as {
+            status: number;
+            body: unknown;
+            remove: (name: string) => void;
+          };
+          response.remove('Location');
+          response.status = 503;
+          response.body = { error: 'temporarily_unavailable', error_description: 'Hosted logout could not be completed' };
+        }
+      } finally {
+        this.completion.delete(ctx);
+      }
+    });
     provider.on('end_session.success', (ctx) => {
-      this.handleEndSessionSuccess(ctx);
+      if (isOidcEndSessionSuccessContext(ctx)) {
+        this.completion.set(ctx, this.handleEndSessionSuccess(ctx));
+      }
     });
   }
 
-  private handleEndSessionSuccess(ctx: unknown): void {
-    if (!isOidcEndSessionSuccessContext(ctx)) return;
+  private async handleEndSessionSuccess(ctx: unknown): Promise<boolean> {
+    if (!isOidcEndSessionSuccessContext(ctx)) return true;
     const pair = readOidcExpressPair(ctx);
-    if (!pair) return;
-
+    if (!pair) return true;
     const req = pair.req as Request;
     const res = pair.res as Response;
-    const hosted = this.readHostedAccessPayload(req);
-    // Only the actual provider session, not an RP hint, establishes the account.
     const accountId = ctx.oidc?.session?.accountId;
     const params = ctx.oidc?.params as { logout?: string } | undefined;
-    const confirmed = params?.logout === 'yes' || params?.logout === 'all';
-
-    // Cookie clearing must be synchronous, before the provider redirects.
-    if (!confirmed) return;
+    if (params?.logout !== 'yes' && params?.logout !== 'all') return true;
     this.cookieService.clearUserTokens(res);
+    if (!accountId) return true;
 
-    if (!hosted || !accountId || hosted.sub !== accountId) return;
-
-    const all =
-      params?.logout === 'all' &&
+    const all = params.logout === 'all' &&
       isAllDevicesLogoutState(readEndSessionLogoutState(ctx));
-
-    void this.revokeHostedSession(
-      hosted,
-      all,
-      req.ip ?? ctx.ip ?? null,
-    );
+    try {
+      const access = this.readHostedAccessPayload(req);
+      let hosted = access?.sub === accountId ? access : undefined;
+      // An expired access cookie is not authority. A still-valid refresh
+      // cookie must match the currently stored hash, without issuing tokens.
+      const rawRefresh = req.cookies?.userRefreshToken;
+      if (!hosted && typeof rawRefresh === 'string' && rawRefresh) {
+        const refresh = this.readHostedPayload(rawRefresh, this.appEnv.JWT_USER_REFRESH_SECRET);
+        if (refresh?.sub === accountId) {
+          const record = await this.userSessionService.getSessionWithUser(refresh.sessionId);
+          if (record && record.user.id === accountId &&
+              record.session.userId === accountId &&
+              this.userSessionService.isSessionActive(record.session) &&
+              await verifyPassword(rawRefresh, record.session.refreshTokenHash)) {
+            hosted = refresh;
+          }
+        }
+      }
+      if (!hosted) return true;
+      return await this.revokeHostedSession(hosted, all, req.ip ?? ctx.ip ?? null);
+    } catch {
+      this.logger.warn('Failed to complete verified hosted logout');
+      return false;
+    }
   }
 
   private readHostedAccessPayload(req: Request): HostedAccessPayload | undefined {
     const raw = req.cookies?.userAccessToken;
     if (typeof raw !== 'string' || !raw.trim()) return undefined;
 
+    return this.readHostedPayload(raw.trim(), this.appEnv.JWT_USER_ACCESS_SECRET);
+  }
+
+  private readHostedPayload(raw: string, secret: string): HostedAccessPayload | undefined {
     try {
-      const payload = this.jwtService.verify<HostedAccessPayload>(raw.trim(), {
-        secret: this.appEnv.JWT_USER_ACCESS_SECRET,
+      const payload = this.jwtService.verify<HostedAccessPayload>(raw, {
+        secret,
         algorithms: ['HS256'],
       });
       if (
@@ -96,7 +136,7 @@ export class OidcEndSessionListener {
     hosted: HostedAccessPayload,
     all: boolean,
     ip: string | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
       const record = await this.userSessionService.getSessionWithUser(hosted.sessionId);
       if (
@@ -104,15 +144,17 @@ export class OidcEndSessionListener {
         record.user.id !== hosted.sub ||
         record.session.userId !== hosted.sub ||
         !this.userSessionService.isSessionActive(record.session)
-      ) return;
+      ) return true;
 
       if (all) {
         await this.userAuthService.logoutAllActiveSessions(hosted.sub, ip);
       } else {
         await this.userAuthService.logout(hosted.sessionId, hosted.sub, ip);
       }
+      return true;
     } catch {
       this.logger.warn('Failed to revoke verified hosted login session during OIDC end_session');
+      return false;
     }
   }
 }

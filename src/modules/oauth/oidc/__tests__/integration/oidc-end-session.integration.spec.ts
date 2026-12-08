@@ -79,8 +79,12 @@ describe('OIDC end_session integration', () => {
     }
   });
 
-  it('revokes all hosted sessions only with explicit confirmation and verified cookie', async () => {
-    const logoutAllActiveSessions = jest.fn().mockResolvedValue(undefined);
+  it('revokes all hosted sessions before redirect with explicit confirmation and verified cookie', async () => {
+    let completed = false;
+    const logoutAllActiveSessions = jest.fn(async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 40));
+      completed = true;
+    });
     const logout = jest.fn().mockResolvedValue(undefined);
     const cookieService = createNodeCompatibleCookieService();
     const registry = new OidcClientRegistry({} as never);
@@ -108,9 +112,7 @@ describe('OIDC end_session integration', () => {
         state: 'all.logout-state',
       }, 'all');
 
-      await new Promise<void>((resolve) => {
-        setImmediate(resolve);
-      });
+      expect(completed).toBe(true);
 
       expect(endSession).toBeDefined();
       expect(logoutAllActiveSessions).toHaveBeenCalledWith(

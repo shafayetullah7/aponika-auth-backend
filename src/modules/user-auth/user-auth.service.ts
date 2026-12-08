@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { I18nService } from 'nestjs-i18n';
@@ -314,7 +315,7 @@ export class UserAuthService {
     try {
       const payload = await this.jwtService.verifyAsync<UserJwtPayload>(
         currentRefreshToken,
-        { secret: this.appEnv.JWT_USER_REFRESH_SECRET },
+        { secret: this.appEnv.JWT_USER_REFRESH_SECRET, algorithms: ['HS256'] },
       );
 
       const sessionWithUser = await this.userSessionService.getSessionWithUser(
@@ -326,6 +327,10 @@ export class UserAuthService {
       }
 
       const { session, user, credential, profile } = sessionWithUser;
+
+      if (payload.role !== 'user' || payload.sub !== user.id || session.userId !== user.id) {
+        throw new UnauthorizedException('Invalid session');
+      }
 
       if (!this.userSessionService.isSessionActive(session)) {
         throw new UnauthorizedException('Session revoked or expired');
@@ -350,15 +355,20 @@ export class UserAuthService {
 
       const accessToken = await this.signAccessToken(user.id, session.id);
       const refreshToken = await this.signRefreshToken(user.id, session.id);
-      await this.userSessionService.setRefreshTokenHash(
+      const rotated = await this.userSessionService.rotateRefreshToken(
         session.id,
+        user.id,
+        session.refreshTokenHash,
         refreshToken,
       );
+      if (!rotated) {
+        throw new UnauthorizedException('Session changed during refresh');
+      }
 
       return {
         tokens: { accessToken, refreshToken },
         user: this.toPublicUser(user, credential, profile),
-        session,
+        session: rotated,
       };
     } catch (error) {
       if (error instanceof UnauthorizedException) {
@@ -474,6 +484,7 @@ export class UserAuthService {
 
     return this.jwtService.signAsync(payload, {
       secret: this.appEnv.JWT_USER_REFRESH_SECRET,
+      jwtid: randomUUID(),
       expiresIn: this.appEnv.JWT_USER_REFRESH_EXP as `${number}${'s' | 'm' | 'h' | 'd'}`,
     });
   }
