@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { Injectable } from '@nestjs/common';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { DrizzleTx } from '@/_db/drizzle/types';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import { oidcProviderStorageTable } from '@/_db/drizzle/schema/oauth';
@@ -78,6 +78,25 @@ export class OidcProviderStorageRepository {
             OR ${oidcProviderStorageTable.payload}#>>'{result,login,accountId}' = ${accountId}
             OR ${oidcProviderStorageTable.payload}#>>'{lastSubmission,login,accountId}' = ${accountId}))
       )`);
+  }
+
+  // A single PostgreSQL statement observes one committed snapshot without
+  // contending on the global adapter mutation lock for every API request.
+  async isAccessGrantActive(accountId: string, grantId: string, generation: number): Promise<boolean> {
+    const generationKey = accountGenerationKey(accountId);
+    const revokedKey = 'revokedGrant:' + grantId;
+    const grantKey = 'Grant:' + grantId;
+    const rows = await this.drizzleService.client
+      .select({ storageKey: oidcProviderStorageTable.storageKey, payload: oidcProviderStorageTable.payload })
+      .from(oidcProviderStorageTable)
+      .where(and(
+        inArray(oidcProviderStorageTable.storageKey, [generationKey, revokedKey, grantKey]),
+        sql`(${oidcProviderStorageTable.expiresAt} IS NULL OR ${oidcProviderStorageTable.expiresAt} > statement_timestamp())`,
+      ));
+    const values = new Map(rows.map((row) => [row.storageKey, row.payload]));
+    if (generation < readGeneration(values.get(generationKey)) || values.has(revokedKey)) return false;
+    const grant = values.get(grantKey);
+    return Boolean(grant && typeof grant === 'object' && Reflect.get(grant, 'accountId') === accountId);
   }
 
   async findGrantKeys(

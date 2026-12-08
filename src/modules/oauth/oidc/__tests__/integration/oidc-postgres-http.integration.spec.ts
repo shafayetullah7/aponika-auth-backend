@@ -1,4 +1,7 @@
 import { Pool } from 'pg';
+import { createLocalJWKSet, jwtVerify } from 'jose';
+import { UnauthorizedException } from '@nestjs/common';
+import { OidcAccessStatusService } from '../../token/oidc-access-status.service';
 import { JwtService } from '@nestjs/jwt';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
@@ -22,6 +25,7 @@ import {
   exchangeRefreshToken,
   obtainAuthorizationCode,
   seedByteForgeWebClient,
+  TEST_OIDC_RESOURCE,
 } from '../fixtures/oidc-authorize.test-utils';
 
 const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
@@ -87,13 +91,45 @@ const enabled = process.env.OIDC_POSTGRES_CONCURRENCY_TEST === '1';
     expect(token).toBeTruthy();
     const row = await stores[0].get('RefreshToken:' + token) as { grantId: string };
     expect(row.grantId).toBeTruthy();
-    return { token, grantId: row.grantId, idToken: response.body.id_token as string };
+    return { token, grantId: row.grantId, idToken: response.body.id_token as string, accessToken: response.body.access_token as string };
   }
 
   async function assertRetired(grantId: string) {
     expect(await stores[0].get('revokedGrant:' + grantId)).toBe(true);
     expect(await stores[1].findGrantKeys(grantId, ['RefreshToken', 'AccessToken', 'AuthorizationCode'])).toEqual([]);
   }
+
+  it('rejects signed access JWTs after grant revocation and account logout', async () => {
+    const first = await authorize();
+    const jwks = createLocalJWKSet((await servers[0].agent.get(OIDC_ROUTE_PATHS.jwks).expect(200)).body);
+    const verifier = {
+      verifyAccessToken: (token: string) => jwtVerify(token, jwks, {
+        issuer: servers[0].appEnv.OIDC_ISSUER,
+        audience: TEST_OIDC_RESOURCE,
+        algorithms: ['RS256'],
+        requiredClaims: ['sub', 'exp'],
+      }),
+    };
+    const status = new OidcAccessStatusService(
+      verifier as never, stores[1],
+      { findAccount: jest.fn().mockResolvedValue({ accountId: AUTHENTICATED_TEST_USER.user.id }) } as never,
+      servers[0].appEnv,
+    );
+    await expect(status.assertActive(first.accessToken)).resolves.toBeUndefined();
+    await expect(stores[1].isAccessGrantActive('foreign-user', first.grantId, 0)).resolves.toBe(false);
+    await servers[0].agent.post(OIDC_ROUTE_PATHS.revocation).type('form').send({
+      client_id: 'byte-forge-web', token: first.token, token_type_hint: 'refresh_token',
+    }).expect(200);
+    await expect(status.assertActive(first.accessToken)).rejects.toBeInstanceOf(UnauthorizedException);
+    const second = await authorize();
+    await expect(status.assertActive(second.accessToken)).resolves.toBeUndefined();
+    await revokeOidcAccount(stores[1], AUTHENTICATED_TEST_USER.user.id);
+    // Offline verification still accepts the unexpired signature; online state does not.
+    await expect(verifier.verifyAccessToken(second.accessToken)).resolves.toBeDefined();
+    await expect(status.assertActive(second.accessToken)).rejects.toBeInstanceOf(UnauthorizedException);
+    const fresh = await authorize();
+    await expect(status.assertActive(fresh.accessToken)).resolves.toBeUndefined();
+  }, 30000);
 
   it('rotates across instances, revokes replayed family and permits fresh authorization', async () => {
     const initial = await authorize();

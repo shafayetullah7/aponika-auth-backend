@@ -2,7 +2,7 @@ import { Injectable, ServiceUnavailableException, UnauthorizedException } from '
 import { AppEnvService } from '@/libs/config/app-env.service';
 import { OidcJwksClientService } from '@/libs/auth/oidc-jwks-client.service';
 import { OidcAccountService } from '../login/oidc-account.service';
-import { accountGenerationKey, OidcProviderStorageRepository, readGeneration } from '../provider/oidc-provider-storage.repository';
+import { OidcProviderStorageRepository } from '../provider/oidc-provider-storage.repository';
 
 @Injectable()
 export class OidcAccessStatusService {
@@ -25,12 +25,7 @@ export class OidcAccessStatusService {
       }
       const account = await this.accounts.findAccount(undefined, sub);
       if (!account) throw new UnauthorizedException('Account unavailable');
-      const active = await this.storage.withMutation(async (store) => {
-        const current = readGeneration(await store.get(accountGenerationKey(sub)));
-        if (generation < current || await store.get('revokedGrant:' + grantId)) return false;
-        const grant = await store.get('Grant:' + grantId);
-        return Boolean(grant && typeof grant === 'object' && Reflect.get(grant, 'accountId') === sub);
-      });
+      const active = await this.storage.isAccessGrantActive(sub, grantId, generation);
       if (!active) throw new UnauthorizedException('Access token revoked');
     } catch (error) {
       if (error instanceof UnauthorizedException || error instanceof ServiceUnavailableException) throw error;
