@@ -7,6 +7,11 @@ set -a
 source .env.example
 set +a
 export NODE_ENV=test DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=oidc_ci DB_PASSWORD=oidc_ci DB_NAME=oidc_ci
+# Earlier integration suites create minimal tables in oidc_ci.
+# Exercise real migrations in a separate, fresh database instead.
+node -e 'const { Client } = require("pg"); (async () => { const c = new Client({host:process.env.DB_HOST,port:Number(process.env.DB_PORT),user:process.env.DB_USER,password:process.env.DB_PASSWORD,database:"oidc_ci"}); await c.connect(); try { await c.query("CREATE DATABASE oidc_startup_ci"); } finally { await c.end(); } })().catch(e => { console.error(e); process.exitCode = 1; });'
+export DB_NAME=oidc_startup_ci
+pnpm db:migrate
 export OIDC_STORAGE_BACKEND=postgres
 export PORT=3010 APP_EXTERNAL_PORT=3010 OIDC_ISSUER=http://localhost:3010
 log="$(mktemp)"
