@@ -21,9 +21,9 @@ Session persistence for platform admins and end users.
 
 Same shape as admin sessions; `user_id` FK → `users`.
 
-## Refresh token rotation (users)
+## Refresh token rotation (users and admins)
 
-On `POST /api/v1/auth/refresh`, a **new refresh JWT** is issued and `refresh_token_hash` is updated. The previous refresh token becomes invalid (rotation). Admin refresh (F6) reuses the same refresh token — only access is reissued.
+On `POST /api/v1/auth/refresh`, a **new refresh JWT** is issued and `refresh_token_hash` is updated. The previous refresh token becomes invalid (rotation). Admin refresh (`POST /api/v1/admin/auth/refresh`) uses the same compare-and-swap rotation with a unique JWT ID. Both refresh endpoints require the corresponding XSRF cookie and header. REST access guards validate access credentials without implicit rotation. The hosted OIDC bridge retains its separate login-resume behavior. Only one competing refresh succeeds; the loser must use current credentials or authenticate again. No replay grace or refresh-token reuse is introduced.
 
 ## Active session lifecycle
 

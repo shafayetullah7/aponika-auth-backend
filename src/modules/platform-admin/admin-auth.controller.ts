@@ -14,6 +14,7 @@ import {
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { I18nContext, I18nService } from 'nestjs-i18n';
+import { assertHostedCsrf } from '@/libs/security/hosted-csrf';
 import { CookieService } from '@/libs/cookie/cookie.service';
 import { CurrentAdmin } from '@/libs/decorators/current-admin.decorator';
 import { PlatformAdminAuthGuard } from '@/libs/guards/platform-admin-auth.guard';
@@ -137,8 +138,9 @@ export class AdminAuthController {
   }
 
   @ApiOperation({ summary: 'Refresh admin access token' })
-  @ApiResponse({ status: 200, description: 'New access token issued' })
+  @ApiResponse({ status: 200, description: 'New access and refresh tokens issued' })
   @Post('refresh')
+  @HttpCode(HttpStatus.OK)
   async refresh(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -150,11 +152,12 @@ export class AdminAuthController {
       throw new UnauthorizedException('Refresh token required');
     }
 
+    assertHostedCsrf(req, 'xsrf-token');
     const { tokens, admin } =
       await this.platformAdminAuthService.refreshTokens(refreshToken);
 
     this.cookieService.setAdminAccessToken(res, tokens.accessToken);
-    this.cookieService.setAdminXsrfToken(res, randomUUID());
+    this.cookieService.setAdminRefreshToken(res, tokens.refreshToken);
 
     return this.responseService.success({
       message: this.i18n.t('message.success.adminTokenRefreshed', { lang }),

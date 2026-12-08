@@ -598,4 +598,9 @@ describe('UserAuthService', () => {
       message: 'Session revoked or expired',
     });
   });
+  it('reports refresh database outages as unavailable', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: user.id, role: 'user', sessionId: session.id });
+    userSessionService.getSessionWithUser.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(service.refreshTokens('refresh-token')).rejects.toMatchObject({ status: 503 });
+  });
 });

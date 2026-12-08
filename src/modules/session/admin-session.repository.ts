@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
 import { platformAdminsTable } from '@/_db/drizzle/schema/platform-admin/platform-admin.schema';
 import {
@@ -83,6 +83,21 @@ export class AdminSessionRepository {
           gt(adminSessionsTable.expiresAt, new Date()),
         ),
       );
+  }
+
+  async rotateRefreshHash(sessionId: string, adminId: string, expectedHash: string, nextHash: string): Promise<TAdminSession | null> {
+    const [row] = await this.drizzleService.client
+      .update(adminSessionsTable)
+      .set({ refreshTokenHash: nextHash })
+      .where(and(
+        eq(adminSessionsTable.id, sessionId),
+        eq(adminSessionsTable.adminId, adminId),
+        eq(adminSessionsTable.refreshTokenHash, expectedHash),
+        isNull(adminSessionsTable.revokedAt),
+        sql`${adminSessionsTable.expiresAt} > clock_timestamp()`,
+      ))
+      .returning();
+    return row ?? null;
   }
 
   async revoke(id: string, tx?: DrizzleTx): Promise<TAdminSession | null> {

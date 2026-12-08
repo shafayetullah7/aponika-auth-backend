@@ -29,6 +29,7 @@ describe('PlatformAdminAuthService', () => {
     getSessionWithAdmin: jest.fn(),
     isSessionActive: jest.fn(),
     revokeSession: jest.fn(),
+    rotateRefreshToken: jest.fn(),
   };
 
   const adminRegistrationService = {
@@ -188,5 +189,24 @@ describe('PlatformAdminAuthService', () => {
 
     await expect(service.refreshTokens('refresh')).rejects.toThrow('Invalid session');
     expect(jwtService.signAsync).not.toHaveBeenCalled();
+  });
+  it('rotates the admin refresh token and rejects a lost compare-and-swap', async () => {
+    const session = { id: 'session-1', adminId: admin.id, refreshTokenHash: 'hashed:refresh' };
+    jwtService.verifyAsync.mockResolvedValue({ sub: admin.id, role: 'admin', sessionId: session.id });
+    adminSessionService.getSessionWithAdmin.mockResolvedValue({ admin, session });
+    adminSessionService.isSessionActive.mockReturnValue(true);
+    jwtService.signAsync.mockResolvedValueOnce('access').mockResolvedValueOnce('rotated');
+    adminSessionService.rotateRefreshToken.mockResolvedValueOnce({ ...session, refreshTokenHash: 'hashed:rotated' });
+    await expect(service.refreshTokens('refresh')).resolves.toMatchObject({ tokens: { accessToken: 'access', refreshToken: 'rotated' } });
+    expect(adminSessionService.rotateRefreshToken).toHaveBeenCalledWith(session.id, admin.id, 'hashed:refresh', 'rotated');
+    jwtService.signAsync.mockResolvedValue('next');
+    adminSessionService.rotateRefreshToken.mockResolvedValueOnce(null);
+    await expect(service.refreshTokens('refresh')).rejects.toThrow('Session changed during refresh');
+  });
+
+  it('does not misclassify a database outage as expired credentials', async () => {
+    jwtService.verifyAsync.mockResolvedValue({ sub: admin.id, role: 'admin', sessionId: 'session-1' });
+    adminSessionService.getSessionWithAdmin.mockRejectedValueOnce(new Error('database unavailable'));
+    await expect(service.refreshTokens('refresh')).rejects.toMatchObject({ status: 503 });
   });
 });

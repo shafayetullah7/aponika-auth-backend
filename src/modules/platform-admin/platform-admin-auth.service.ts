@@ -1,4 +1,5 @@
-import { HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { I18nService } from 'nestjs-i18n';
 import { AuditActionEnum } from '@/_db/drizzle/enum/audit-action.enum';
@@ -141,7 +142,8 @@ export class PlatformAdminAuthService {
       const payload = await this.jwtService.verifyAsync<AdminJwtPayload>(
         currentRefreshToken,
         { secret: this.appEnv.JWT_ADMIN_REFRESH_SECRET, algorithms: ['HS256'] },
-      );
+      ).catch(() => { throw new UnauthorizedException('Invalid refresh token'); });
+      if (typeof payload.sub !== 'string' || !payload.sub || typeof payload.sessionId !== 'string' || !payload.sessionId || payload.role !== 'admin') throw new UnauthorizedException('Invalid session');
 
       const sessionWithAdmin = await this.adminSessionService.getSessionWithAdmin(
         payload.sessionId,
@@ -175,20 +177,15 @@ export class PlatformAdminAuthService {
       }
 
       const accessToken = await this.signAccessToken(admin.id, session.id);
-
-      return {
-        tokens: {
-          accessToken,
-          refreshToken: currentRefreshToken,
-        },
-        admin: this.toPublicAdmin(admin),
-        session,
-      };
+      const refreshToken = await this.signRefreshToken(admin.id, session.id);
+      const rotated = await this.adminSessionService.rotateRefreshToken(session.id, admin.id, session.refreshTokenHash, refreshToken);
+      if (!rotated) throw new UnauthorizedException('Session changed during refresh');
+      return { tokens: { accessToken, refreshToken }, admin: this.toPublicAdmin(admin), session: rotated };
     } catch (error) {
       if (error instanceof UnauthorizedException) {
         throw error;
       }
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new ServiceUnavailableException('Session verification temporarily unavailable');
     }
   }
 
@@ -260,6 +257,7 @@ export class PlatformAdminAuthService {
 
     return this.jwtService.signAsync(payload, {
       secret: this.appEnv.JWT_ADMIN_REFRESH_SECRET,
+      jwtid: randomUUID(),
       expiresIn: this.appEnv.JWT_ADMIN_REFRESH_EXP as `${number}${'s' | 'm' | 'h' | 'd'}`,
     });
   }

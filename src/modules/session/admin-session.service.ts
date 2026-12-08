@@ -45,6 +45,10 @@ export class AdminSessionService {
     });
   }
 
+  async rotateRefreshToken(sessionId: string, adminId: string, expectedHash: string, refreshToken: string): Promise<TAdminSession | null> {
+    return this.adminSessionRepository.rotateRefreshHash(sessionId, adminId, expectedHash, await hashPassword(refreshToken));
+  }
+
   async getSessionWithAdmin(
     sessionId: string,
   ): Promise<AdminSessionWithAdmin | null> {

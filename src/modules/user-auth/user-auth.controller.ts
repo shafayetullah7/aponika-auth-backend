@@ -14,6 +14,7 @@ import {
 import { ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { Request, Response } from 'express';
 import { I18nContext, I18nService } from 'nestjs-i18n';
+import { assertHostedCsrf } from '@/libs/security/hosted-csrf';
 import { CookieService } from '@/libs/cookie/cookie.service';
 import { CurrentUser } from '@/libs/decorators/current-user.decorator';
 import { UserAuthGuard } from '@/libs/guards/user-auth.guard';
@@ -142,6 +143,7 @@ export class UserAuthController {
   @ApiOperation({ summary: 'Refresh user access token' })
   @ApiResponse({ status: 200, description: 'New tokens issued (refresh rotated)' })
   @Post('refresh')
+  @HttpCode(HttpStatus.OK)
   async refresh(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
@@ -153,6 +155,7 @@ export class UserAuthController {
       throw new UnauthorizedException('Refresh token required');
     }
 
+    assertHostedCsrf(req, 'user-xsrf-token');
     const { tokens, user } =
       await this.userAuthService.refreshTokens(refreshToken);
 

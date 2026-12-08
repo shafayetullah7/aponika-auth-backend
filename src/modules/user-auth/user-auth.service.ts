@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
+import { HttpStatus, Injectable, ServiceUnavailableException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { I18nService } from 'nestjs-i18n';
 import { DrizzleService } from '@/_db/drizzle/drizzle.service';
@@ -326,7 +326,8 @@ export class UserAuthService {
       const payload = await this.jwtService.verifyAsync<UserJwtPayload>(
         currentRefreshToken,
         { secret: this.appEnv.JWT_USER_REFRESH_SECRET, algorithms: ['HS256'] },
-      );
+      ).catch(() => { throw new UnauthorizedException('Invalid refresh token'); });
+      if (typeof payload.sub !== 'string' || !payload.sub || typeof payload.sessionId !== 'string' || !payload.sessionId || payload.role !== 'user') throw new UnauthorizedException('Invalid session');
 
       const sessionWithUser = await this.userSessionService.getSessionWithUser(
         payload.sessionId,
@@ -384,7 +385,7 @@ export class UserAuthService {
       if (error instanceof UnauthorizedException) {
         throw error;
       }
-      throw new UnauthorizedException('Invalid refresh token');
+      throw new ServiceUnavailableException('Session verification temporarily unavailable');
     }
   }
 
